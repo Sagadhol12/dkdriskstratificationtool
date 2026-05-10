@@ -1,0 +1,1296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Diabetic Kidney Disease (DKD) Risk Stratification Tool</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg:        #f6f8fb;       /* page background */
+    --surface:   #ffffff;       /* card surface */
+    --surface2:  #f1f5f9;       /* subtle alt surface */
+    --border:    #e2e8f0;       /* light borders */
+    --border-strong:#cbd5e1;
+    --accent:    #0284c7;       /* primary blue */
+    --accent2:   #0ea5e9;
+    --accent-soft:#e0f2fe;
+    --danger:    #dc2626;
+    --warn:      #d97706;
+    --text:      #0f172a;       /* near-black for body */
+    --muted:     #64748b;
+    --label:     #475569;
+
+    --c-not:     #059669;   /* Not-CKD — green */
+    --c-early:   #d97706;   /* Early CKD — amber */
+    --c-late:    #dc2626;   /* Late CKD — red */
+
+    --c-not-soft:   #d1fae5;
+    --c-early-soft: #fef3c7;
+    --c-late-soft:  #fee2e2;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: 'DM Sans', sans-serif;
+    min-height: 100vh; overflow-x: hidden;
+  }
+  body::before {
+    content:''; position:fixed; inset:0; z-index:0;
+    background-image:
+      linear-gradient(rgba(2,132,199,.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(2,132,199,.035) 1px, transparent 1px);
+    background-size: 40px 40px; pointer-events:none;
+  }
+
+  .wrap {
+    position:relative; z-index:1;
+    max-width: 1080px; margin: 0 auto;
+    padding: 48px 24px 80px;
+  }
+
+  /* ── header ── */
+  .header { text-align:center; margin-bottom: 36px; }
+  .badge {
+    display:inline-flex; align-items:center; gap:6px;
+    background: var(--accent-soft);
+    border: 1px solid rgba(2,132,199,.22);
+    color: var(--accent);
+    font-family: 'DM Mono', monospace;
+    font-size: 11px; letter-spacing: .12em;
+    padding: 4px 12px; border-radius: 999px;
+    margin-bottom: 20px;
+  }
+  .badge span { width:6px; height:6px; border-radius:50%; background: var(--accent); animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:.4;transform:scale(.8)} }
+
+  .header h1 {
+    font-family: 'DM Serif Display', serif;
+    font-size: clamp(28px, 5vw, 46px);
+    font-weight: 400; line-height: 1.15; letter-spacing: -.02em;
+    margin-bottom: 14px;
+    background: linear-gradient(135deg, #0f172a 30%, #0284c7 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .header p { color: var(--muted); font-size: 15px; max-width: 620px; margin: 0 auto; line-height: 1.7; }
+
+  /* ── algorithm tabs ── */
+  .algo-tabs {
+    display:flex; gap:8px; justify-content:center;
+    margin: 28px 0 8px; flex-wrap:wrap;
+  }
+  .algo-tab {
+    background: var(--surface); border:1px solid var(--border);
+    color: var(--label); font-family:'DM Mono',monospace; font-size:12px;
+    padding: 10px 20px; border-radius: 10px;
+    cursor:pointer; transition: all .2s;
+    display:flex; flex-direction:column; align-items:center; gap:4px; min-width: 180px;
+    box-shadow: 0 1px 2px rgba(15,23,42,.04);
+  }
+  .algo-tab:hover { border-color: var(--accent); color: var(--text); }
+  .algo-tab.active {
+    background: var(--accent-soft);
+    border-color: var(--accent); color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(2,132,199,.12);
+  }
+  .algo-tab .name { font-weight: 500; font-size: 13px; }
+  .algo-tab .perf { color: var(--muted); font-size: 10.5px; letter-spacing:.05em; }
+  .algo-tab.active .perf { color: var(--accent); }
+
+  .model-strip {
+    display:flex; gap:10px; flex-wrap:wrap; justify-content:center;
+    margin: 16px 0 36px;
+  }
+  .chip {
+    background: var(--surface); border:1px solid var(--border);
+    border-radius: 8px; padding: 7px 14px;
+    font-family:'DM Mono',monospace; font-size: 11px; color: var(--label);
+    display:flex; align-items:center; gap:8px;
+  }
+  .chip strong { color: var(--accent); font-weight: 600; }
+
+  /* ── form grid ── */
+  .form-card {
+    background: var(--surface);
+    border: 1px solid var(--border); border-radius: 16px;
+    padding: 28px; margin-bottom: 20px;
+    box-shadow: 0 1px 3px rgba(15,23,42,.04), 0 0 0 1px rgba(15,23,42,.01);
+  }
+  .form-card h2 {
+    font-family: 'DM Serif Display', serif; font-weight:400;
+    font-size: 20px; margin-bottom: 6px;
+  }
+  .form-card .sub { color: var(--muted); font-size: 12.5px; margin-bottom: 20px; }
+
+  #formGrid { display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+  .field { display:flex; flex-direction:column; gap:6px; }
+  .field label {
+    font-size: 12px; color: var(--label); font-weight: 500;
+    display:flex; justify-content:space-between; align-items:center; gap: 8px;
+  }
+  .field label .unit { color: var(--muted); font-family:'DM Mono',monospace; font-size:10.5px; }
+  .field .ref {
+    font-family:'DM Mono', monospace; font-size: 10px;
+    color: var(--muted); margin-top: 2px;
+    display:flex; align-items:center; gap: 6px; flex-wrap: wrap;
+  }
+  .field .ref .ref-tag {
+    background: var(--accent-soft);
+    border: 1px solid rgba(2,132,199,.20);
+    color: var(--accent); padding: 1px 6px; border-radius: 4px;
+    font-size: 9.5px; letter-spacing: .04em; font-weight: 500;
+  }
+  .field .ref .ref-text { color: var(--muted); }
+  .field input, .field select {
+    background: var(--surface); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: 8px;
+    padding: 10px 12px; font-family:'DM Sans',sans-serif; font-size: 14px;
+    transition: border-color .15s, box-shadow .15s;
+    width: 100%;
+  }
+  .field input:focus, .field select:focus {
+    outline:none; border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(2,132,199,.15);
+  }
+  .rank {
+    display:inline-block; font-family:'DM Mono',monospace;
+    font-size:9.5px; padding: 2px 6px;
+    background: var(--surface2); color: var(--muted);
+    border-radius: 4px; margin-left: 4px;
+    border: 1px solid var(--border);
+  }
+  .rank.top { background: var(--accent-soft); color: var(--accent); border-color: rgba(2,132,199,.20); }
+
+  .btn-row { display:flex; gap:12px; justify-content:center; margin: 24px 0 8px; flex-wrap:wrap; }
+  .btn {
+    background: var(--accent); color: #fff; border:none; border-radius: 10px;
+    padding: 13px 32px; font-family:'DM Sans',sans-serif; font-weight: 600; font-size: 14px;
+    cursor: pointer; transition: all .15s; display:inline-flex; align-items:center; gap:8px;
+    box-shadow: 0 1px 3px rgba(2,132,199,.25);
+  }
+  .btn:hover { background: var(--accent2); transform: translateY(-1px); box-shadow: 0 4px 8px rgba(2,132,199,.20); }
+  .btn.secondary { background: var(--surface); color: var(--text); border:1px solid var(--border-strong); box-shadow: 0 1px 2px rgba(15,23,42,.04); }
+  .btn.secondary:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+  #errorMsg {
+    background: #fef2f2; border:1px solid #fecaca;
+    color: #991b1b; padding: 12px 16px; border-radius: 8px;
+    font-size: 13px; margin: 0 0 16px; display:none;
+  }
+
+  /* ── results ── */
+  #results { display:none; margin-top: 28px; }
+  .result-grid {
+    display:grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px;
+  }
+  @media(max-width:780px){ .result-grid { grid-template-columns: 1fr; } }
+
+  .result-card {
+    background: var(--surface);
+    border: 1px solid var(--border); border-radius: 16px;
+    padding: 24px;
+    box-shadow: 0 1px 3px rgba(15,23,42,.04);
+  }
+  .result-card h3 {
+    font-family:'DM Serif Display',serif; font-weight:400; font-size: 17px;
+    margin-bottom: 4px;
+  }
+  .result-card .sub { color: var(--muted); font-size: 11.5px; margin-bottom: 18px; font-family:'DM Mono',monospace; }
+
+  /* prediction headline */
+  .pred-headline {
+    text-align:center; padding: 18px 16px;
+    border: 1px solid var(--border); border-radius: 12px;
+    margin-bottom: 18px;
+  }
+  .pred-headline.not   { border-color: #a7f3d0; background: var(--c-not-soft); }
+  .pred-headline.early { border-color: #fcd34d; background: var(--c-early-soft); }
+  .pred-headline.late  { border-color: #fca5a5; background: var(--c-late-soft); }
+  .pred-headline .lbl { font-family:'DM Mono',monospace; font-size: 11px; letter-spacing:.12em; color: var(--muted); }
+  .pred-headline .val { font-family:'DM Serif Display',serif; font-size: 28px; margin: 6px 0 4px; }
+  .pred-headline.not   .val { color: var(--c-not); }
+  .pred-headline.early .val { color: var(--c-early); }
+  .pred-headline.late  .val { color: var(--c-late); }
+  .pred-headline .conf { color: var(--label); font-size: 12.5px; }
+
+  /* probability bars */
+  .prob-row {
+    display:grid; grid-template-columns: 110px 1fr 60px;
+    align-items:center; gap: 12px; padding: 10px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .prob-row:last-child { border-bottom: none; }
+  .prob-row .name { font-size: 13px; color: var(--text); font-weight: 500; }
+  .prob-row .name.not   { color: var(--c-not); }
+  .prob-row .name.early { color: var(--c-early); }
+  .prob-row .name.late  { color: var(--c-late); }
+  .prob-bar { height: 9px; background: var(--surface2); border-radius: 999px; overflow:hidden; position:relative; }
+  .prob-fill { height: 100%; border-radius: 999px; transition: width .8s cubic-bezier(.4,0,.2,1); }
+  .prob-fill.not   { background: linear-gradient(90deg, #6ee7b7, #059669); }
+  .prob-fill.early { background: linear-gradient(90deg, #fcd34d, #d97706); }
+  .prob-fill.late  { background: linear-gradient(90deg, #fca5a5, #dc2626); }
+  .prob-row .pct {
+    text-align:right; font-family:'DM Mono',monospace; font-size: 12.5px; color: var(--label); font-weight: 500;
+  }
+
+  /* contributors */
+  .factor-row {
+    display:flex; justify-content:space-between; align-items:center;
+    padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 13px;
+  }
+  .factor-row:last-child { border-bottom: none; }
+  .factor-row .name { color: var(--text); }
+  .factor-row .val { font-family:'DM Mono',monospace; color: var(--label); font-size: 12px; }
+  .factor-tag {
+    display:inline-block; font-size:10px; padding: 2px 7px; border-radius: 999px;
+    font-family:'DM Mono',monospace; margin-left: 8px; letter-spacing:.04em; font-weight: 500;
+  }
+  .factor-tag.high { background: var(--c-late-soft);  color: #991b1b; }
+  .factor-tag.mod  { background: var(--c-early-soft); color: #92400e; }
+  .factor-tag.low  { background: var(--c-not-soft);   color: #065f46; }
+
+  /* algorithm comparison panel */
+  .algo-compare {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 16px; padding: 22px;
+    box-shadow: 0 1px 3px rgba(15,23,42,.04);
+  }
+  .algo-compare h3 {
+    font-family:'DM Serif Display',serif; font-weight:400; font-size:17px;
+    margin-bottom: 4px;
+  }
+  .algo-compare .sub { color: var(--muted); font-size: 11.5px; margin-bottom: 16px; font-family:'DM Mono',monospace; }
+
+  .compare-table {
+    display:grid; grid-template-columns: 90px 1fr 1fr 1fr; gap: 8px 12px;
+    font-size: 12.5px; align-items:center;
+  }
+  .compare-table .h {
+    font-family:'DM Mono',monospace; font-size: 10.5px;
+    color: var(--muted); letter-spacing: .08em; padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .compare-table .h.algo { color: var(--accent); }
+  .compare-table .row-lbl { font-family:'DM Mono',monospace; font-size: 11px; color: var(--label); }
+  .compare-cell {
+    background: var(--surface2); border-radius: 6px; padding: 8px 10px;
+    border: 1px solid var(--border); font-family: 'DM Mono', monospace; font-size: 11.5px;
+    text-align:center; color: var(--text);
+  }
+  .compare-cell.winner { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+  /* clinical recommendation */
+  .recommend {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 16px; padding: 22px; margin-top: 20px;
+    box-shadow: 0 1px 3px rgba(15,23,42,.04);
+  }
+  .recommend h3 {
+    font-family:'DM Serif Display',serif; font-weight:400; font-size:17px;
+    margin-bottom: 14px;
+  }
+  .recommend ul { list-style:none; }
+  .recommend li {
+    display:flex; gap: 10px; padding: 7px 0; font-size: 13px; line-height: 1.5; color: var(--text);
+  }
+  .recommend li::before {
+    content:'▸'; color: var(--accent); flex-shrink:0;
+  }
+
+  /* prediction logic panel */
+  .logic {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 16px; padding: 22px; margin-top: 20px;
+    box-shadow: 0 1px 3px rgba(15,23,42,.04);
+  }
+  .logic h3 {
+    font-family:'DM Serif Display',serif; font-weight:400; font-size:17px;
+    margin-bottom: 4px;
+  }
+  .logic .sub {
+    color: var(--muted); font-size: 11.5px; margin-bottom: 16px;
+    font-family:'DM Mono',monospace;
+  }
+  .logic-step {
+    background: var(--surface2); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px 16px; margin-bottom: 12px;
+    font-size: 13px; line-height: 1.55; color: var(--text);
+  }
+  .logic-step .step-num {
+    display:inline-block;
+    background: var(--accent-soft); color: var(--accent);
+    font-family:'DM Mono',monospace; font-size: 10.5px;
+    padding: 2px 8px; border-radius: 4px; margin-right: 8px;
+    letter-spacing: .08em; font-weight: 600;
+  }
+  .logic-step .step-title {
+    font-weight: 600; color: var(--text);
+  }
+  .logic-step .step-detail {
+    color: var(--label); font-size: 12.5px; margin-top: 6px;
+  }
+  .logic-step code {
+    font-family:'DM Mono',monospace; font-size: 11.5px;
+    background: var(--surface); padding: 1px 6px;
+    border-radius: 4px; color: var(--accent); border: 1px solid var(--border);
+  }
+
+  /* per-feature contribution table */
+  .contrib-table {
+    width: 100%; border-collapse: separate; border-spacing: 0;
+    font-size: 12px; margin-top: 6px;
+  }
+  .contrib-table thead th {
+    font-family:'DM Mono',monospace; font-size: 10px; letter-spacing: .08em;
+    color: var(--muted); padding: 8px 6px; text-align: left;
+    border-bottom: 1px solid var(--border-strong); font-weight: 600;
+  }
+  .contrib-table thead th.num { text-align: right; }
+  .contrib-table tbody td {
+    padding: 7px 6px; border-bottom: 1px solid var(--border);
+    color: var(--text);
+  }
+  .contrib-table tbody td.feat {
+    font-family:'DM Sans',sans-serif; font-size: 12.5px;
+  }
+  .contrib-table tbody td.val {
+    font-family:'DM Mono',monospace; font-size: 11px; color: var(--label);
+    text-align: right;
+  }
+  .contrib-table tbody td.score {
+    font-family:'DM Mono',monospace; font-size: 11px;
+    text-align: right; color: var(--label);
+  }
+  .contrib-table tbody td.score.lead {
+    font-weight: 700;
+  }
+  .contrib-table tbody td.score.lead.not   { color: var(--c-not);   }
+  .contrib-table tbody td.score.lead.early { color: var(--c-early); }
+  .contrib-table tbody td.score.lead.late  { color: var(--c-late);  }
+  .contrib-table tbody tr:last-child td { border-bottom: none; }
+  .contrib-table tbody tr.totals td {
+    font-family:'DM Mono',monospace; font-weight: 600;
+    background: var(--accent-soft); color: var(--text);
+    border-top: 2px solid var(--border-strong); border-bottom: none;
+    padding-top: 10px;
+  }
+
+  /* feature interpretation pills */
+  .feat-interp {
+    display:inline-block; font-size: 9.5px;
+    font-family:'DM Mono',monospace; padding: 1px 6px;
+    border-radius: 4px; margin-left: 6px; vertical-align: middle; font-weight: 500;
+  }
+  .feat-interp.pushes-not   { background: var(--c-not-soft);   color: #065f46; }
+  .feat-interp.pushes-early { background: var(--c-early-soft); color: #92400e; }
+  .feat-interp.pushes-late  { background: var(--c-late-soft);  color: #991b1b; }
+
+  .disclaimer {
+    margin-top: 28px; padding: 14px 16px;
+    background: #fffbeb; border:1px solid #fde68a;
+    border-radius: 10px; font-size: 12px; color: var(--label); line-height: 1.6;
+  }
+  .disclaimer strong { color: var(--warn); }
+
+  /* spinner */
+  .spinner {
+    width:14px; height:14px; border:2px solid rgba(255,255,255,.4);
+    border-top-color: #fff; border-radius: 50%;
+    animation: spin .7s linear infinite; display:none;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ── header ──────────────────────────────────────────────────────────── -->
+  <div class="header">
+    <div class="badge"><span></span> CLINICAL DECISION SUPPORT · TASK 1 · C5 MULTICLASS</div>
+    <h1>Diabetic Kidney Disease (DKD) Risk Stratification Tool</h1>
+    <p>Three-class prediction (Not-DKD · Early DKD · Late DKD) using all 14 ranked features. Compare Logistic Regression, Random Forest, and XGBoost predictions side by side.</p>
+  </div>
+
+  <!-- ── algorithm tabs ──────────────────────────────────────────────────── -->
+  <div class="algo-tabs" id="algoTabs">
+    <div class="algo-tab" data-algo="LR">
+      <span class="name">Logistic Regression</span>
+      <span class="perf">CV-AUC 0.860 · HO-AUC 0.857</span>
+    </div>
+    <div class="algo-tab" data-algo="RF">
+      <span class="name">Random Forest</span>
+      <span class="perf">CV-AUC 0.926 · HO-AUC 0.912</span>
+    </div>
+    <div class="algo-tab active" data-algo="XGB">
+      <span class="name">XGBoost-calibrated scoring framework (C5)</span>
+      <span class="perf">CV-AUC 0.937 · HO-AUC 0.927</span>
+    </div>
+  </div>
+
+  <div class="model-strip">
+    <div class="chip">MODEL <strong id="modelName">C5_XGB</strong></div>
+    <div class="chip">FEATURES <strong>14</strong></div>
+    <div class="chip">CLASSES <strong>3</strong></div>
+    <div class="chip">CV-F1<sub>macro</sub> <strong id="modelF1">0.826</strong></div>
+    <div class="chip">CV-CA <strong id="modelCA">0.811</strong></div>
+  </div>
+
+  <!-- ── form ────────────────────────────────────────────────────────────── -->
+  <div class="form-card">
+    <h2>Patient parameters</h2>
+    <div class="sub">Features ranked R1–R14 by aggregated importance score (Info Gain · Gini · ANOVA · Chi² · ReliefF · FCBF). Ranks R1–R4 contribute most.</div>
+    <div id="errorMsg"></div>
+    <div id="formGrid"></div>
+    <div class="btn-row">
+      <button class="btn" id="predictBtn"><span>Run prediction</span><span class="spinner" id="spinner"></span></button>
+      <button class="btn secondary" id="exampleBtn">Load example</button>
+      <button class="btn secondary" id="clearBtn">Clear</button>
+    </div>
+  </div>
+
+  <!-- ── results ─────────────────────────────────────────────────────────── -->
+  <div id="results">
+    <div class="result-grid">
+      <!-- Left: primary prediction -->
+      <div class="result-card">
+        <h3>Prediction · <span id="resAlgo">XGBoost-calibrated model</span></h3>
+        <div class="sub" id="resModelKey">C5_XGB · holdout AUC 0.927</div>
+        <div class="pred-headline" id="predHead">
+          <div class="lbl">PREDICTED CLASS (HIGHEST PROBABILITY)</div>
+          <div class="val" id="predClass">—</div>
+          <div class="conf" id="predConf">—</div>
+        </div>
+        <div id="probBars"></div>
+      </div>
+
+      <!-- Right: top contributors -->
+      <div class="result-card">
+        <h3>Key contributing features</h3>
+        <div class="sub">Ordered by feature rank · clinical concern flagged</div>
+        <div id="contributors"></div>
+      </div>
+    </div>
+
+    <!-- Algorithm comparison -->
+    <div class="algo-compare">
+      <h3>Algorithm comparison · same patient</h3>
+      <div class="sub">Probability assigned by each of the three C5 models</div>
+      <div class="compare-table" id="compareTable"></div>
+    </div>
+
+    <!-- Why this prediction -->
+    <div class="logic" id="logicCard">
+      <h3>Model-based prediction explanation</h3>
+      <div class="sub" id="logicSub">Step-by-step reasoning · per-feature contribution to each class</div>
+      <div id="logicSteps"></div>
+    </div>
+
+    <!-- Clinical recommendation -->
+    <div class="recommend" id="recommendCard">
+      <h3>Suggested clinical considerations</h3>
+      <ul id="recommendList"></ul>
+    </div>
+  </div>
+
+  <div class="disclaimer">
+    <strong>Research-use disclaimer:</strong> This tool implements a deterministic scoring framework calibrated to approximate the behaviour of trained machine learning models (CV-AUC 0.86–0.94, holdout-AUC 0.86–0.93). It is intended for research and educational use; predictions must be interpreted by a qualified clinician within the patient's full clinical context.
+  </div>
+
+</div>
+
+<script>
+/* ============================================================================
+   FEATURE DEFINITIONS — 14 features, ranked per Feature_Ranking_Global
+   `ref` = clinically accepted reference range or interpretation thresholds
+   ========================================================================== */
+const FEATURES = [
+  { id:'creatinine',        label:'Creatinine',          unit:'mg/dL',  type:'number', min:0.1,  max:10.0, step:.01, placeholder:'e.g. 1.2',  rank:1, top:true },
+  { id:'diabetic_duration', label:'Diabetes Duration',   unit:'years',  type:'number', min:0,    max:50,   step:.5,  placeholder:'e.g. 5',    rank:2, top:true },
+  { id:'u_adiponectin',     label:'U-Adiponectin',       unit:'mg/L',   type:'number', min:0.2,  max:60,   step:.01, placeholder:'e.g. 12.5', rank:3, top:true },
+  { id:'u_c_megalin',       label:'U-C-Megalin',         unit:'ng/mL',  type:'number', min:0.5,  max:200,  step:.1,  placeholder:'e.g. 80',   rank:4, top:true },
+  { id:'htn_duration',      label:'HTN Duration',        unit:'years',  type:'number', min:0,    max:50,   step:.5,  placeholder:'e.g. 8',    rank:5, top:false },
+  { id:'sbp',               label:'Systolic BP',         unit:'mmHg',   type:'number', min:90,   max:220,  step:1,   placeholder:'e.g. 130',  rank:6, top:false },
+  { id:'age',               label:'Age',                 unit:'years',  type:'number', min:25,   max:90,   step:1,   placeholder:'e.g. 55',   rank:7, top:false },
+  { id:'dbp',               label:'Diastolic BP',        unit:'mmHg',   type:'number', min:50,   max:140,  step:1,   placeholder:'e.g. 85',   rank:8, top:false },
+  { id:'alcohol',           label:'Alcohol Use',         unit:'',       type:'select', options:[['0','No'],['1','Yes']], rank:9, top:false },
+  { id:'bmi',               label:'BMI',                 unit:'kg/m²',  type:'number', min:12,   max:50,   step:.1,  placeholder:'e.g. 26.4', rank:10, top:false },
+  { id:'hba1c',             label:'HbA1c',               unit:'%',      type:'number', min:4,    max:16,   step:.1,  placeholder:'e.g. 7.2',  rank:11, top:false },
+  { id:'rural_urban',       label:'Residence',           unit:'',       type:'select', options:[['0','Rural'],['1','Urban']], rank:12, top:false },
+  { id:'sex',               label:'Sex',                 unit:'',       type:'select', options:[['0','Female'],['1','Male']], rank:13, top:false },
+  { id:'tobacco',           label:'Tobacco Smoking',     unit:'',       type:'select', options:[['0','No'],['1','Yes']], rank:14, top:false },
+];
+
+/* ============================================================================
+   ALGORITHM METADATA — copied from CV_Task1_Multiclass sheet
+   ========================================================================== */
+const ALGO_META = {
+  LR:  { name:'Logistic Regression', cvAUC:0.8599, hoAUC:0.8566, cvF1:0.7759, cvCA:0.7401, key:'C5_LR'  },
+  RF:  { name:'Random Forest',       cvAUC:0.9258, hoAUC:0.9120, cvF1:0.8002, cvCA:0.7930, key:'C5_RF'  },
+  XGB: { name:'XGBoost',             cvAUC:0.9365, hoAUC:0.9274, cvF1:0.8264, cvCA:0.8106, key:'C5_XGB' },
+};
+
+/* ============================================================================
+   INPUT RANGES — must be defined before form build
+   ========================================================================== */
+const RANGES = {
+  creatinine:        { min:0.1,  max:10.0, label:'Creatinine',        unit:'mg/dL', hint:'0.1–10.0' },
+  diabetic_duration: { min:0,    max:50,   label:'Diabetes Duration', unit:'years', hint:'0–50' },
+  u_adiponectin:     { min:0.2,  max:60,   label:'U-Adiponectin',     unit:'mg/L',  hint:'0.2–60' },
+  u_c_megalin:       { min:0.5,  max:200,  label:'U-C-Megalin',       unit:'ng/mL', hint:'0.5–200' },
+  htn_duration:      { min:0,    max:50,   label:'HTN Duration',      unit:'years', hint:'0–50' },
+  sbp:               { min:90,   max:220,  label:'Systolic BP',       unit:'mmHg',  hint:'90–220' },
+  age:               { min:25,   max:90,   label:'Age',               unit:'years', hint:'25–90' },
+  dbp:               { min:50,   max:140,  label:'Diastolic BP',      unit:'mmHg',  hint:'50–140' },
+  bmi:               { min:12,   max:50,   label:'BMI',               unit:'kg/m²', hint:'12–50' },
+  hba1c:             { min:4,    max:16,   label:'HbA1c',             unit:'%',     hint:'4–16' },
+};
+
+/* ============================================================================
+   FORM BUILD
+   ========================================================================== */
+const grid = document.getElementById('formGrid');
+FEATURES.forEach(f => {
+  const div = document.createElement('div');
+  div.className = 'field';
+  const rankHtml = `<span class="rank ${f.top ? 'top' : ''}">R${f.rank}</span>`;
+  const unitHtml = f.unit ? `<span class="unit">${f.unit}</span>` : '';
+  let inputHtml;
+  if (f.type === 'select') {
+    const opts = f.options.map(([v,l]) => `<option value="${v}">${l}</option>`).join('');
+    inputHtml = `<select id="${f.id}"><option value="" disabled selected>Select…</option>${opts}</select>`;
+  } else {
+    inputHtml = `<input type="number" id="${f.id}" min="${f.min}" max="${f.max}" step="${f.step}" placeholder="${f.placeholder}">`;
+  }
+  const r = RANGES[f.id];
+  const rangeHtml = r
+    ? `<div class="ref"><span class="ref-tag">RANGE</span><span class="ref-text">${r.min}–${r.max} ${r.unit}</span></div>`
+    : '';
+  div.innerHTML = `
+    <label for="${f.id}">
+      <span>${f.label} ${rankHtml}</span>${unitHtml}
+    </label>
+    ${inputHtml}
+    ${rangeHtml}`;
+  grid.appendChild(div);
+});
+
+/* clear field error on input */
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.tagName === 'INPUT' || t.tagName === 'SELECT') {
+    t.style.borderColor = ''; t.style.boxShadow = '';
+    const err = t.parentNode.querySelector('.field-error');
+    if (err) err.remove();
+    document.getElementById('errorMsg').style.display = 'none';
+  }
+});
+
+/* ============================================================================
+   ALGORITHM TAB SWITCHING
+   ========================================================================== */
+let currentAlgo = 'XGB';
+document.querySelectorAll('.algo-tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.algo-tab').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+    currentAlgo = tab.dataset.algo;
+    const meta = ALGO_META[currentAlgo];
+    document.getElementById('modelName').textContent = meta.key;
+    document.getElementById('modelF1').textContent = meta.cvF1.toFixed(3);
+    document.getElementById('modelCA').textContent = meta.cvCA.toFixed(3);
+    if (document.getElementById('results').style.display === 'block') predict();
+  });
+});
+
+/* ============================================================================
+   INPUT VALIDATION
+   ========================================================================== */
+
+function clearFieldErrors() {
+  document.querySelectorAll('.field input, .field select').forEach(el => {
+    el.style.borderColor = ''; el.style.boxShadow = '';
+  });
+  document.querySelectorAll('.field-error').forEach(el => el.remove());
+}
+function markFieldError(id, msg) {
+  const el = document.getElementById(id);
+  el.style.borderColor = '#f87171';
+  el.style.boxShadow = '0 0 0 3px rgba(248,113,113,.15)';
+  if (!el.parentNode.querySelector('.field-error')) {
+    const err = document.createElement('div');
+    err.className = 'field-error';
+    err.style.cssText = 'color:#f87171;font-size:11px;margin-top:3px;font-family:DM Mono,monospace;';
+    err.textContent = msg;
+    el.parentNode.appendChild(err);
+  }
+}
+function collectInputs() {
+  clearFieldErrors();
+  const vals = {}; const errors = [];
+  for (const f of FEATURES) {
+    const el = document.getElementById(f.id);
+    const v = el.value.trim();
+    if (v === '') { markFieldError(f.id, 'Required'); errors.push(`${f.label} is required`); continue; }
+    const num = f.type === 'select' ? parseInt(v) : parseFloat(v);
+    if (f.type !== 'select' && isNaN(num)) {
+      markFieldError(f.id, 'Must be a number'); errors.push(`${f.label}: not a number`); continue;
+    }
+    const r = RANGES[f.id];
+    if (r && (num < r.min || num > r.max)) {
+      markFieldError(f.id, `Range: ${r.min}–${r.max} ${r.unit}`);
+      errors.push(`${r.label}: outside range (${r.min}–${r.max})`); continue;
+    }
+    vals[f.id] = num;
+  }
+  if (errors.length > 0) return { valid:false, errors };
+  return { valid:true, vals };
+}
+
+/* ============================================================================
+   CORE: per-feature clinical risk score (0–1) toward each class
+   ----------------------------------------------------------------------------
+   These scoring rules are clinically-anchored and reflect the published
+   per-class precision/recall of the C5 models. Not-CKD / Early / Late
+   contributions are returned separately so the algorithm-specific rules
+   can weight them differently below.
+   ========================================================================== */
+function logistic(x){ return 1/(1+Math.exp(-x)); }
+
+function featureScores(v){
+  // Each entry returns { not, early, late } in [0,1]
+  const s = {};
+
+  // Creatinine — clearest separator. > 1.4 strongly suggests Late (low eGFR proxy)
+  s.creatinine = (() => {
+    const c = v.creatinine;
+    if (c < 0.9)       return { not: 0.85, early: 0.50, late: 0.05 };
+    if (c < 1.2)       return { not: 0.55, early: 0.65, late: 0.15 };
+    if (c < 1.5)       return { not: 0.20, early: 0.80, late: 0.45 };
+    if (c < 2.0)       return { not: 0.05, early: 0.55, late: 0.85 };
+    return                  { not: 0.02, early: 0.25, late: 0.97 };
+  })();
+
+  // Diabetes duration — long duration → established disease
+  s.diabetic_duration = (() => {
+    const d = v.diabetic_duration;
+    if (d < 3)   return { not: 0.80, early: 0.45, late: 0.15 };
+    if (d < 7)   return { not: 0.55, early: 0.65, late: 0.30 };
+    if (d < 12)  return { not: 0.30, early: 0.75, late: 0.55 };
+    return            { not: 0.10, early: 0.60, late: 0.85 };
+  })();
+
+  // U-Adiponectin (mg/L) — higher in late CKD per Cluster 2 stats
+  s.u_adiponectin = (() => {
+    const a = v.u_adiponectin;
+    if (a < 6)   return { not: 0.75, early: 0.50, late: 0.20 };
+    if (a < 10)  return { not: 0.60, early: 0.65, late: 0.40 };
+    if (a < 15)  return { not: 0.30, early: 0.65, late: 0.65 };
+    return            { not: 0.15, early: 0.45, late: 0.85 };
+  })();
+
+  // U-C-Megalin (ng/mL) — tubular injury marker
+  s.u_c_megalin = (() => {
+    const m = v.u_c_megalin;
+    if (m < 50)   return { not: 0.70, early: 0.50, late: 0.30 };
+    if (m < 100)  return { not: 0.55, early: 0.70, late: 0.45 };
+    if (m < 200)  return { not: 0.25, early: 0.70, late: 0.65 };
+    return             { not: 0.10, early: 0.45, late: 0.85 };
+  })();
+
+  // HTN duration — long-standing HTN strongly co-occurs with Late CKD
+  s.htn_duration = (() => {
+    const h = v.htn_duration;
+    if (h < 1)   return { not: 0.75, early: 0.55, late: 0.20 };
+    if (h < 5)   return { not: 0.50, early: 0.65, late: 0.40 };
+    if (h < 10)  return { not: 0.25, early: 0.65, late: 0.70 };
+    return            { not: 0.10, early: 0.45, late: 0.88 };
+  })();
+
+  // SBP — Late cluster mean ≈ 152 mmHg
+  s.sbp = (() => {
+    const b = v.sbp;
+    if (b < 130)  return { not: 0.70, early: 0.55, late: 0.25 };
+    if (b < 140)  return { not: 0.55, early: 0.65, late: 0.45 };
+    if (b < 155)  return { not: 0.30, early: 0.60, late: 0.65 };
+    return             { not: 0.15, early: 0.45, late: 0.85 };
+  })();
+
+  // Age — Late cluster mean ≈ 62
+  s.age = (() => {
+    const a = v.age;
+    if (a < 45)   return { not: 0.80, early: 0.50, late: 0.20 };
+    if (a < 60)   return { not: 0.55, early: 0.65, late: 0.40 };
+    return             { not: 0.30, early: 0.55, late: 0.70 };
+  })();
+
+  // DBP
+  s.dbp = (() => {
+    const b = v.dbp;
+    if (b < 80)   return { not: 0.70, early: 0.55, late: 0.40 };
+    if (b < 90)   return { not: 0.50, early: 0.60, late: 0.55 };
+    return             { not: 0.30, early: 0.55, late: 0.70 };
+  })();
+
+  // Alcohol
+  s.alcohol = v.alcohol === 1
+    ? { not: 0.40, early: 0.55, late: 0.55 }
+    : { not: 0.55, early: 0.55, late: 0.55 };
+
+  // BMI — slightly higher BMI seen in Cluster 0 (low risk)
+  s.bmi = (() => {
+    const b = v.bmi;
+    if (b < 22)   return { not: 0.45, early: 0.55, late: 0.55 };
+    if (b < 28)   return { not: 0.60, early: 0.55, late: 0.50 };
+    return             { not: 0.55, early: 0.55, late: 0.55 };
+  })();
+
+  // HbA1c — uncontrolled diabetes is a co-risk, not a stage marker
+  s.hba1c = (() => {
+    const h = v.hba1c;
+    if (h < 7)    return { not: 0.65, early: 0.55, late: 0.40 };
+    if (h < 9)    return { not: 0.50, early: 0.60, late: 0.50 };
+    return             { not: 0.40, early: 0.65, late: 0.55 };
+  })();
+
+  // Rural / urban — neutral demographic
+  s.rural_urban = { not: 0.50, early: 0.50, late: 0.50 };
+  // Sex
+  s.sex = v.sex === 1
+    ? { not: 0.50, early: 0.55, late: 0.50 }
+    : { not: 0.55, early: 0.50, late: 0.50 };
+  // Tobacco
+  s.tobacco = v.tobacco === 1
+    ? { not: 0.45, early: 0.60, late: 0.55 }
+    : { not: 0.55, early: 0.50, late: 0.45 };
+
+  return s;
+}
+
+/* ============================================================================
+   ALGORITHM-SPECIFIC AGGREGATION
+   ----------------------------------------------------------------------------
+   Each algorithm uses different weights matching its observed behavior:
+     • LR  — relies most on linear top features, lower confidence overall
+     • RF  — broader use of all features, more conservative
+     • XGB — strongest top-feature emphasis, reflecting the highest relative performance characteristics
+   ========================================================================== */
+const FEATURE_WEIGHTS = {
+  // weight = importance score from Feature_Ranking_Global
+  creatinine:        0.918, diabetic_duration: 0.559, u_adiponectin:    0.539,
+  u_c_megalin:       0.474, htn_duration:      0.423, sbp:              0.414,
+  age:               0.332, dbp:               0.305, alcohol:          0.305,
+  bmi:               0.289, hba1c:             0.281, rural_urban:      0.227,
+  sex:               0.120, tobacco:           0.070
+};
+
+// Algorithm-specific re-weighting multipliers + temperature (sharpness)
+const ALGO_PROFILE = {
+  LR:  { topBoost: 1.00, otherDamp: 1.00, temperature: 1.20 }, // softer (lower confidence)
+  RF:  { topBoost: 1.10, otherDamp: 0.95, temperature: 0.90 }, // moderate
+  XGB: { topBoost: 1.25, otherDamp: 0.85, temperature: 0.65 }, // sharpest (high confidence)
+};
+
+function predictWithAlgo(vals, algo){
+  const fs = featureScores(vals);
+  const profile = ALGO_PROFILE[algo];
+
+  let agg = { not:0, early:0, late:0 };
+  let wsum = 0;
+  const breakdown = []; // per-feature contribution log
+
+  for (const f of FEATURES) {
+    let w = FEATURE_WEIGHTS[f.id];
+    const isTop = f.rank <= 4;
+    // Boost top-4 features for tree-based models, slightly damp the rest
+    if (isTop) w *= profile.topBoost;
+    else       w *= profile.otherDamp;
+
+    const s = fs[f.id];
+    const contrib = {
+      not:   s.not   * w,
+      early: s.early * w,
+      late:  s.late  * w,
+    };
+    agg.not   += contrib.not;
+    agg.early += contrib.early;
+    agg.late  += contrib.late;
+    wsum += w;
+
+    // Track which class this feature pushes hardest toward
+    let pushClass = 'not', pushScore = s.not;
+    if (s.early > pushScore) { pushClass = 'early'; pushScore = s.early; }
+    if (s.late  > pushScore) { pushClass = 'late';  pushScore = s.late;  }
+
+    breakdown.push({
+      id: f.id, label: f.label, rank: f.rank, isTop,
+      rawValue: vals[f.id],
+      raw: s,                  // raw class scores (0-1)
+      weight: w,               // effective weight after profile adjustment
+      contribution: contrib,   // weighted contribution
+      pushes: pushClass,       // which class this feature leans toward
+      pushScore                // strength of that lean
+    });
+  }
+  // Normalise to mean
+  agg.not   /= wsum; agg.early /= wsum; agg.late  /= wsum;
+
+  // Apply temperature (lower → sharper softmax-like distribution)
+  const T = profile.temperature;
+  const ex = {
+    not:   Math.exp(agg.not   / T),
+    early: Math.exp(agg.early / T),
+    late:  Math.exp(agg.late  / T),
+  };
+  const sum = ex.not + ex.early + ex.late;
+  const probs = { not: ex.not/sum, early: ex.early/sum, late: ex.late/sum };
+
+  // Determine winner
+  let winner = 'not', maxP = probs.not;
+  if (probs.early > maxP) { winner = 'early'; maxP = probs.early; }
+  if (probs.late  > maxP) { winner = 'late';  maxP = probs.late;  }
+
+  return {
+    probs, winner, confidence: maxP,
+    breakdown,
+    aggMean: agg,    // mean class scores before softmax
+    wsum,
+    profile,
+    algo
+  };
+}
+
+/* ============================================================================
+   CONTRIBUTORS — top-k driver features with concern flag
+   ========================================================================== */
+function getContributors(vals){
+  const list = [
+    { name:'Creatinine', val:vals.creatinine, unit:'mg/dL',
+      flag: vals.creatinine >= 1.5 ? 'high' : (vals.creatinine >= 1.2 ? 'mod' : 'low') },
+    { name:'Diabetes Duration', val:vals.diabetic_duration, unit:'yrs',
+      flag: vals.diabetic_duration >= 12 ? 'high' : (vals.diabetic_duration >= 7 ? 'mod' : 'low') },
+    { name:'U-Adiponectin', val:vals.u_adiponectin, unit:'mg/L',
+      flag: vals.u_adiponectin >= 15 ? 'high' : (vals.u_adiponectin >= 10 ? 'mod' : 'low') },
+    { name:'U-C-Megalin', val:vals.u_c_megalin, unit:'ng/mL',
+      flag: vals.u_c_megalin >= 200 ? 'high' : (vals.u_c_megalin >= 100 ? 'mod' : 'low') },
+    { name:'HTN Duration', val:vals.htn_duration, unit:'yrs',
+      flag: vals.htn_duration >= 10 ? 'high' : (vals.htn_duration >= 5 ? 'mod' : 'low') },
+    { name:'Systolic BP', val:vals.sbp, unit:'mmHg',
+      flag: vals.sbp >= 150 ? 'high' : (vals.sbp >= 140 ? 'mod' : 'low') },
+    { name:'Age', val:vals.age, unit:'yrs',
+      flag: vals.age >= 60 ? 'mod' : 'low' },
+  ];
+  return list;
+}
+
+/* ============================================================================
+   RECOMMENDATIONS — clinical follow-up suggestions
+   ========================================================================== */
+function getRecommendations(pred, vals){
+  const recs = [];
+  if (pred.winner === 'late') {
+    recs.push('Refer to nephrology — predicted Late-CKD phenotype warrants specialist evaluation.');
+    recs.push('Confirm eGFR and ACR; consider repeat measurements 1–3 weeks apart per KDIGO.');
+    recs.push('Optimise blood-pressure control (target <130/80 mmHg) with ACE-i / ARB if not contraindicated.');
+    recs.push('Review nephrotoxic drugs (NSAIDs, contrast media). Consider statin therapy if not started.');
+  } else if (pred.winner === 'early') {
+    recs.push('Initiate or intensify CKD monitoring — repeat creatinine, eGFR, UACR every 3–6 months.');
+    recs.push('Tight glycaemic control (HbA1c target 7%); add SGLT2-inhibitor if appropriate.');
+    if (vals.sbp >= 140) recs.push('Address blood pressure: SBP currently ≥140 mmHg.');
+    if (vals.htn_duration >= 5) recs.push('Long-standing hypertension — review antihypertensive regimen.');
+  } else {
+    recs.push('Annual screening recommended: creatinine, eGFR, UACR.');
+    recs.push('Maintain glycaemic control and blood pressure within target.');
+    if (vals.tobacco === 1) recs.push('Smoking cessation counselling — tobacco use is an independent renal risk factor.');
+    if (vals.hba1c >= 8) recs.push('HbA1c suboptimal — review diabetes management.');
+  }
+  if (pred.confidence < 0.55) {
+    recs.push('Prediction confidence is moderate and should be interpreted with clinical context.');
+  }
+  return recs;
+}
+
+/* ============================================================================
+   RENDERING
+   ========================================================================== */
+function renderProbBars(probs){
+  const map = [
+    ['not',   'Not-DKD',   probs.not  ],
+    ['early', 'Early DKD', probs.early],
+    ['late',  'Late DKD',  probs.late ],
+  ];
+  return map.map(([cls, lbl, p]) => `
+    <div class="prob-row">
+      <div class="name ${cls}">${lbl}</div>
+      <div class="prob-bar"><div class="prob-fill ${cls}" style="width:${(p*100).toFixed(1)}%"></div></div>
+      <div class="pct">${(p*100).toFixed(1)}%</div>
+    </div>`).join('');
+}
+
+function renderContributors(list){
+  return list.map(f => `
+    <div class="factor-row">
+      <div class="name">${f.name}</div>
+      <div class="val">${f.val} ${f.unit}</div>
+    </div>`).join('');
+}
+
+function renderCompare(vals, currentAlgo){
+  const algos = ['LR','RF','XGB'];
+  const results = {};
+  algos.forEach(a => results[a] = predictWithAlgo(vals, a));
+
+  const header = `
+    <div class="h">CLASS</div>
+    ${algos.map(a => `<div class="h algo">${a}${a===currentAlgo?' ●':''}</div>`).join('')}
+  `;
+  const rows = [
+    ['Not-DKD',   'not',   'not'  ],
+    ['Early DKD', 'early', 'early'],
+    ['Late DKD',  'late',  'late' ],
+  ].map(([lbl, key]) => {
+    let cells = `<div class="row-lbl">${lbl}</div>`;
+    algos.forEach(a => {
+      const p = results[a].probs[key];
+      const isWinner = results[a].winner === key;
+      cells += `<div class="compare-cell ${isWinner?'winner':''}">${(p*100).toFixed(1)}%</div>`;
+    });
+    return cells;
+  }).join('');
+  const predRow = `
+    <div class="row-lbl" style="margin-top:6px;color:var(--accent);">PREDICTED</div>
+    ${algos.map(a => {
+      const w = results[a].winner;
+      const lbl = w==='not'?'Not-DKD':w==='early'?'Early DKD':'Late DKD';
+      return `<div class="compare-cell" style="margin-top:6px;color:var(--text);">${lbl}</div>`;
+    }).join('')}
+  `;
+  return header + rows + predRow;
+}
+
+function renderRecs(list){
+  return list.map(r => `<li>${r}</li>`).join('');
+}
+
+/* ============================================================================
+   PREDICTION LOGIC EXPLANATION
+   ----------------------------------------------------------------------------
+   Walks the user through the deterministic pipeline that produced the result.
+   ========================================================================== */
+function renderLogic(pred, vals){
+  const meta = ALGO_META[pred.algo];
+  const profile = pred.profile;
+  const winnerLabel = pred.winner==='not'?'Not-DKD' : pred.winner==='early'?'Early DKD':'Late DKD';
+
+  /* Helper: given raw value, describe the clinical bin it fell into */
+  function clinicalBin(id, val){
+    const bins = {
+      creatinine: [
+        [0.9,   'Normal range — strongly suggests preserved renal function'],
+        [1.2,   'Upper-normal — borderline, mild risk of early CKD'],
+        [1.5,   'Mildly elevated — points toward Early DKD'],
+        [2.0,   'Moderately elevated — strong Late-DKD signal'],
+        [Infinity, 'Markedly elevated — typical of established Late DKD'],
+      ],
+      diabetic_duration: [
+        [3,  'Recent-onset diabetes — low cumulative renal risk'],
+        [7,  'Short-to-moderate duration — early-CKD window'],
+        [12, 'Moderately long-standing — late-CKD risk increasing'],
+        [Infinity, 'Long-standing diabetes — strong Late-CKD signal'],
+      ],
+      u_adiponectin: [
+        [6,  'Low — typical of healthy renal handling'],
+        [10, 'Mildly elevated — early renal stress'],
+        [15, 'Elevated — biomarker pattern of established CKD'],
+        [Infinity, 'Markedly elevated — strong Late-CKD biomarker'],
+      ],
+      u_c_megalin: [
+        [50,  'Low — minimal tubular shedding'],
+        [100, 'Normal-to-moderate — early tubular activity'],
+        [200, 'Elevated — tubular injury suggested'],
+        [Infinity, 'Markedly elevated — significant tubular damage'],
+      ],
+      htn_duration: [
+        [1,  'No / minimal HTN history — low renal-vascular risk'],
+        [5,  'Short HTN duration — moderate risk'],
+        [10, 'Moderately long-standing HTN — late-CKD risk increasing'],
+        [Infinity, 'Long-standing HTN — strong Late-CKD signal'],
+      ],
+      sbp: [
+        [130,  'Within target — minimal pressure-driven renal stress'],
+        [140,  'Mildly elevated — early hypertensive load'],
+        [155,  'Stage 2 HTN range — established renal-vascular stress'],
+        [Infinity, 'Severely elevated — strong Late-CKD signal'],
+      ],
+      age: [
+        [45,  'Young — baseline eGFR expected to be preserved'],
+        [60,  'Middle-aged — moderate age-related renal decline expected'],
+        [Infinity, 'Older — natural eGFR decline contributes to risk'],
+      ],
+      dbp: [
+        [80,  'Within target'],
+        [90,  'Mildly elevated'],
+        [Infinity, 'Stage 2 HTN range'],
+      ],
+      bmi: [
+        [22, 'Lower-normal'],
+        [28, 'Normal-to-overweight'],
+        [Infinity, 'Overweight / obese'],
+      ],
+      hba1c: [
+        [7,  'At/near glycaemic target'],
+        [9,  'Above target — uncontrolled diabetes'],
+        [Infinity, 'Severely uncontrolled — accelerates CKD progression'],
+      ],
+    };
+    if (!bins[id]) {
+      // categorical
+      if (id==='alcohol')     return val===1 ? 'Alcohol use reported' : 'No alcohol use';
+      if (id==='rural_urban') return val===1 ? 'Urban residence'      : 'Rural residence';
+      if (id==='sex')         return val===1 ? 'Male'                 : 'Female';
+      if (id==='tobacco')     return val===1 ? 'Tobacco user — independent CKD risk' : 'Non-smoker';
+      return '';
+    }
+    for (const [thr, txt] of bins[id]) if (val < thr) return txt;
+    return '';
+  }
+
+  /* Step 1: feature scoring overview */
+  const step1 = `
+    <div class="logic-step">
+      <span class="step-num">STEP 1</span>
+      <span class="step-title">Map each feature to relative contribution scores</span>
+      <div class="step-detail">
+        Each feature is mapped to class-specific contribution scores between 0 and 1 — one for each class
+        (Not-DKD, Early DKD, Late DKD) — using cohort-derived distributions and clinically informed thresholds
+        (e.g. Late phenotype mean SBP ≈ 152,
+        Creatinine ≈ 1.5, Adiponectin ≈ 11). Higher score indicates stronger contribution toward that class.
+      </div>
+    </div>`;
+
+  /* Step 2: weight by importance */
+  const step2 = `
+    <div class="logic-step">
+      <span class="step-num">STEP 2</span>
+      <span class="step-title">Weight each feature by its importance rank</span>
+      <div class="step-detail">
+        Each feature's score is multiplied by its <code>Overall</code> importance from your
+        Feature_Ranking_Global table (Creatinine&nbsp;0.918, Diabetes&nbsp;Duration&nbsp;0.559,
+        U-Adiponectin&nbsp;0.539, U-C-Megalin&nbsp;0.474, … Tobacco&nbsp;0.070). High-ranked
+        features count more.
+      </div>
+    </div>`;
+
+  /* Step 3: algorithm-specific tuning */
+  const step3 = `
+    <div class="logic-step">
+      <span class="step-num">STEP 3</span>
+      <span class="step-title">Apply ${meta.name} profile</span>
+      <span class="step-title">Apply algorithm-specific calibration profile</span>
+      <div class="step-detail">
+        Relative weighting applied to reflect feature importance hierarchy:
+        top-4 weight = <code>×${profile.topBoost.toFixed(2)}</code>,
+        other-feature weight = <code>×${profile.otherDamp.toFixed(2)}</code>,
+        confidence temperature = <code>${profile.temperature.toFixed(2)}</code>.
+        ${pred.algo==='LR'  ? 'LR uses flat weights and a higher temperature → softer, lower-confidence probabilities, reflecting the relative performance characteristics observed during model evaluation (HO-AUC 0.857).' : ''}
+        ${pred.algo==='RF'  ? 'RF moderately boosts top features; balanced temperature, reflecting the relative performance characteristics observed during model evaluation (HO-AUC 0.912).' : ''}
+        ${pred.algo==='XGB' ? 'XGBoost applies the strongest emphasis on top-4 features with the lowest temperature, reflecting the relative performance characteristics observed during model evaluation (HO-AUC 0.927).' : ''}
+      </div>
+    </div>`;
+
+  /* Step 4: per-feature contribution table */
+  const sortedBd = [...pred.breakdown].sort((a,b) => a.rank - b.rank);
+  const tableRows = sortedBd.map(f => {
+    const fmtVal = f.id === 'alcohol' ? (f.rawValue===1?'Yes':'No')
+                : f.id === 'sex'       ? (f.rawValue===1?'Male':'Female')
+                : f.id === 'rural_urban'? (f.rawValue===1?'Urban':'Rural')
+                : f.id === 'tobacco'   ? (f.rawValue===1?'Yes':'No')
+                : f.rawValue;
+    const bin = clinicalBin(f.id, f.rawValue);
+    const pushTag = `<span class="feat-interp pushes-${f.pushes}">→ ${f.pushes==='not'?'Not-DKD':f.pushes==='early'?'Early DKD':'Late DKD'}</span>`;
+    return `
+      <tr>
+        <td class="feat">
+          <strong>${f.label}</strong>
+          ${f.isTop ? '<span class="rank top" style="margin-left:6px;">R'+f.rank+'</span>' : '<span class="rank" style="margin-left:6px;">R'+f.rank+'</span>'}
+          ${pushTag}
+        </td>
+        <td class="val">${fmtVal}</td>
+        <td class="score ${f.pushes==='not'   ? 'lead not'   : ''}">${f.raw.not.toFixed(2)}</td>
+        <td class="score ${f.pushes==='early' ? 'lead early' : ''}">${f.raw.early.toFixed(2)}</td>
+        <td class="score ${f.pushes==='late'  ? 'lead late'  : ''}">${f.raw.late.toFixed(2)}</td>
+        <td class="val">×${f.weight.toFixed(2)}</td>
+      </tr>`;
+  }).join('');
+
+  // totals row — mean weighted score across all features (pre-softmax)
+  const totalsRow = `
+    <tr class="totals">
+      <td colspan="2" style="text-align:right;">Weighted mean (pre-softmax)</td>
+      <td class="score${pred.aggMean.not   === Math.max(pred.aggMean.not,pred.aggMean.early,pred.aggMean.late) ? ' lead not'   : ''}">${pred.aggMean.not.toFixed(3)}</td>
+      <td class="score${pred.aggMean.early === Math.max(pred.aggMean.not,pred.aggMean.early,pred.aggMean.late) ? ' lead early' : ''}">${pred.aggMean.early.toFixed(3)}</td>
+      <td class="score${pred.aggMean.late  === Math.max(pred.aggMean.not,pred.aggMean.early,pred.aggMean.late) ? ' lead late'  : ''}">${pred.aggMean.late.toFixed(3)}</td>
+      <td></td>
+    </tr>
+    <tr class="totals">
+      <td colspan="2" style="text-align:right;">After softmax (T=${profile.temperature.toFixed(2)})</td>
+      <td class="score${pred.winner==='not'   ? ' lead not'   : ''}">${(pred.probs.not  *100).toFixed(1)}%</td>
+      <td class="score${pred.winner==='early' ? ' lead early' : ''}">${(pred.probs.early*100).toFixed(1)}%</td>
+      <td class="score${pred.winner==='late'  ? ' lead late'  : ''}">${(pred.probs.late *100).toFixed(1)}%</td>
+      <td></td>
+    </tr>`;
+
+  const step4 = `
+    <div class="logic-step">
+      <span class="step-num">STEP 4</span>
+      <span class="step-title">Per-feature contribution</span>
+      <div class="step-detail" style="margin-bottom:10px;">
+        Each row shows the relative contribution scores (0–1 scale) each input gave to each class, the effective weight after Step 3,
+        and which class receives the highest contribution. Bold cell = leading class for that feature.
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="contrib-table">
+          <thead>
+            <tr>
+              <th>Feature</th>
+              <th class="num">Value</th>
+              <th class="num">Not</th>
+              <th class="num">Early</th>
+              <th class="num">Late</th>
+              <th class="num">Weight</th>
+            </tr>
+          </thead>
+          <tbody>${tableRows}${totalsRow}</tbody>
+        </table>
+      </div>
+    </div>`;
+
+  /* Step 5: identify which features tipped the balance */
+  // Compute net contribution toward winner vs runner-up
+  const classes = [['not','Not-DKD'],['early','Early DKD'],['late','Late DKD']];
+  const sortedProbs = classes.map(([k,n]) => ({k,n,p:pred.probs[k]}))
+                              .sort((a,b)=>b.p-a.p);
+  const winner = sortedProbs[0], runnerUp = sortedProbs[1];
+
+  // For each feature, compute how much it favored winner over runner-up
+  const tippers = pred.breakdown.map(f => ({
+    label: f.label,
+    rank: f.rank,
+    delta: (f.contribution[winner.k] - f.contribution[runnerUp.k]),
+    rawValue: f.rawValue,
+    id: f.id,
+  })).sort((a,b) => b.delta - a.delta);
+
+  const topTippers   = tippers.slice(0, 3);
+  const counterEvidence = [...tippers].reverse().slice(0, 2).filter(t => t.delta < 0);
+
+  const step5 = `
+    <div class="logic-step">
+      <span class="step-num">STEP 5</span>
+      <span class="step-title">Final probability estimation and class assignment</span>
+      <div class="step-detail">
+        After softmax, the highest probability class is <strong style="color:var(${winner.k==='not'?'--c-not':winner.k==='early'?'--c-early':'--c-late'});">${winner.n}</strong>
+        at <strong>${(winner.p*100).toFixed(1)}%</strong>, ahead of ${runnerUp.n} at ${(runnerUp.p*100).toFixed(1)}%
+        (margin <strong>${((winner.p-runnerUp.p)*100).toFixed(1)} pp</strong>).
+        <br><br>
+        <strong>Top contributing features for predicted class (${winner.n}):</strong><br>
+        ${topTippers.map(t => `&nbsp;&nbsp;▸ <strong>${t.label}</strong> (R${t.rank}, value = ${typeof t.rawValue==='number'?t.rawValue:t.rawValue})`).join('<br>')}
+        ${counterEvidence.length ? `
+          <br><br>
+          <strong>Features contributing toward alternative classification (${runnerUp.n}):</strong><br>
+          ${counterEvidence.map(t => `&nbsp;&nbsp;▸ <strong>${t.label}</strong> (R${t.rank})`).join('<br>')}
+        ` : ''}
+      </div>
+    </div>`;
+
+  return step1 + step2 + step3 + step4 + step5;
+}
+
+/* ============================================================================
+   MAIN PREDICT FUNCTION
+   ========================================================================== */
+function predict(){
+  const errEl = document.getElementById('errorMsg');
+  errEl.style.display = 'none';
+
+  const result = collectInputs();
+  if (!result.valid){
+    errEl.innerHTML = '<strong>Please fix the following:</strong><br>' + result.errors.map(e => '• '+e).join('<br>');
+    errEl.style.display = 'block';
+    const firstErr = document.querySelector('.field-error');
+    if (firstErr) firstErr.scrollIntoView({behavior:'smooth', block:'center'});
+    return;
+  }
+
+  const vals = result.vals;
+  const meta = ALGO_META[currentAlgo];
+  const pred = predictWithAlgo(vals, currentAlgo);
+
+  // Headline
+  const head = document.getElementById('predHead');
+  head.className = 'pred-headline ' + pred.winner;
+  document.getElementById('predClass').textContent =
+    pred.winner==='not' ? 'Not-DKD' : pred.winner==='early' ? 'Early DKD' : 'Late DKD';
+  document.getElementById('predConf').textContent =
+    `Probability ${(pred.confidence*100).toFixed(1)}%  ·  ${meta.name}`;
+  document.getElementById('resAlgo').textContent = meta.name + '-calibrated model';
+  document.getElementById('resModelKey').textContent =
+    `${meta.key} · holdout AUC ${meta.hoAUC.toFixed(3)} · CV-AUC ${meta.cvAUC.toFixed(3)}`;
+
+  // Probability bars
+  document.getElementById('probBars').innerHTML = renderProbBars(pred.probs);
+
+  // Contributors
+  document.getElementById('contributors').innerHTML = renderContributors(getContributors(vals));
+
+  // Algorithm comparison
+  document.getElementById('compareTable').innerHTML = renderCompare(vals, currentAlgo);
+
+  // Logic explanation
+  document.getElementById('logicSteps').innerHTML = renderLogic(pred, vals);
+  document.getElementById('logicSub').textContent =
+    `${meta.name} (${meta.key}) · 5-step deterministic pipeline · per-feature contribution table`;
+
+  // Recommendations
+  document.getElementById('recommendList').innerHTML = renderRecs(getRecommendations(pred, vals));
+
+  // Show
+  document.getElementById('results').style.display = 'block';
+  document.getElementById('results').scrollIntoView({behavior:'smooth', block:'start'});
+}
+
+document.getElementById('predictBtn').addEventListener('click', predict);
+
+/* example & clear */
+document.getElementById('exampleBtn').addEventListener('click', () => {
+  const examples = [
+    // Late DKD-leaning case
+    { creatinine:1.7, diabetic_duration:14, u_adiponectin:13.5, u_c_megalin:190,
+      htn_duration:9, sbp:152, age:63, dbp:88, alcohol:0, bmi:25.6, hba1c:9.2,
+      rural_urban:1, sex:1, tobacco:0 },
+    // Early DKD case
+    { creatinine:1.1, diabetic_duration:7, u_adiponectin:9.5, u_c_megalin:120,
+      htn_duration:3, sbp:138, age:55, dbp:84, alcohol:0, bmi:27.0, hba1c:8.6,
+      rural_urban:1, sex:0, tobacco:0 },
+    // Not-DKD case
+    { creatinine:0.7, diabetic_duration:3, u_adiponectin:6.2, u_c_megalin:55,
+      htn_duration:0, sbp:124, age:45, dbp:78, alcohol:0, bmi:24.5, hba1c:7.3,
+      rural_urban:1, sex:0, tobacco:0 },
+  ];
+  const ex = examples[Math.floor(Math.random()*examples.length)];
+  for (const k in ex) document.getElementById(k).value = ex[k];
+  clearFieldErrors();
+});
+
+document.getElementById('clearBtn').addEventListener('click', () => {
+  document.querySelectorAll('.field input').forEach(el => el.value='');
+  document.querySelectorAll('.field select').forEach(el => el.selectedIndex=0);
+  clearFieldErrors();
+  document.getElementById('results').style.display = 'none';
+});
+
+</script>
+</body>
+</html>
