@@ -1,0 +1,994 @@
+# ==============================================================
+#  CKD ML PIPELINE — ALL 4 TASKS  |  Google Colab
+#  Matches Orange workflow from PDF
+#
+#  Task 1 — Multiclass  : Not-CKD vs Early CKD vs Late CKD
+#  Task 2 — Binary      : CKD vs Not-CKD
+#  Task 3 — Binary      : Not-CKD vs Early CKD
+#  Task 4 — Binary      : Early CKD vs Late CKD
+#
+#  Models  : A–E  (5 nested feature sets)
+#  Algos   : LR / RF / XGB  (= 15 runs per task, 60 total)
+#  CV      : Stratified 10-fold CV on training set (primary)
+#  Split   : 70% train / 30% test  (stratified, fixed seed)
+#  Metrics : AUC · CA · F1 · Precision · Recall · MCC
+#            Specificity · LogLoss · Brier · Kappa
+#  Ranking : Info Gain · Gain Ratio · Gini · ANOVA
+#            χ² · ReliefF · FCBF  (on Task 1 features)
+#  Extras  : SHAP · Calibration · Confusion Matrices · ROC
+#
+#  HOW TO RUN IN GOOGLE COLAB
+#  --------------------------
+#  1. Upload CKD_MASTER_FIXED.csv via Files panel
+#  2. Paste entire script into ONE code cell and run
+#  3. Installs packages first (~2 min)
+#  4. Full run time: ~20–30 min on free Colab CPU
+# ==============================================================
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 0 — INSTALL PACKAGES
+# ─────────────────────────────────────────────────────────────
+import subprocess, sys
+
+for pkg in ["shap", "scikit-learn", "xgboost", "openpyxl", "scipy"]:
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", pkg])
+
+print("✅ Packages installed.")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 1 — IMPORTS
+# ─────────────────────────────────────────────────────────────
+import warnings
+warnings.filterwarnings("ignore")
+
+import numpy as np
+import pandas as pd
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import seaborn as sns
+import shap
+import copy
+import time
+
+from sklearn.model_selection import (
+    StratifiedKFold, cross_val_predict, train_test_split,
+)
+from sklearn.preprocessing import (
+    LabelEncoder, StandardScaler, label_binarize,
+)
+from sklearn.linear_model    import LogisticRegression
+from sklearn.ensemble        import RandomForestClassifier
+from sklearn.feature_selection import mutual_info_classif, chi2, f_classif
+from sklearn.calibration     import calibration_curve
+from sklearn.metrics import (
+    accuracy_score, f1_score, precision_score, recall_score,
+    matthews_corrcoef, roc_auc_score, brier_score_loss,
+    classification_report, confusion_matrix, ConfusionMatrixDisplay,
+    roc_curve, auc, log_loss, cohen_kappa_score,
+)
+from xgboost import XGBClassifier
+
+print("✅ Libraries imported.")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 2 — LOAD DATA
+# ─────────────────────────────────────────────────────────────
+FILENAME = "CKD_MASTER_FIXED.csv"
+df = pd.read_csv(FILENAME)
+df.columns = df.columns.str.strip()
+print(f"Dataset: {df.shape[0]} rows × {df.shape[1]} columns")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 3 — RENAME & ENCODE FEATURES
+# ─────────────────────────────────────────────────────────────
+RENAME = {
+    "Age":                              "Age",
+    "Sex":                              "Sex",
+    "Rural_urban":                      "Rural_urban",
+    "Alcohol":                          "Alcohol",
+    "Tobacco including smoking":        "Tobacco_smoking",
+    "Diabetic_ duration":               "Diabetic_duration",
+    "HTN_Duration":                     "HTN_Duration",
+    "SBP":                              "SBP",
+    "DBP":                              "DBP",
+    "BMI":                              "BMI",
+    "HbA1C":                            "HbA1C",
+    "Creatinine":                       "Creatinine",
+    "U. C-megalin ng/ml":               "U_C_megalin_ngml",
+    "U. adiponectin  mg/L":             "U_adiponectin_mgL",
+    "Not-CKD Vs Early CKD vs Late CKD": "Target_MC",
+    "CKD vs Not CKD":                   "Target_Binary",
+    "Early CKD vs. Late CKD":           "Target_EarlyLate",
+}
+df = df.rename(columns={k: v for k, v in RENAME.items() if k in df.columns})
+
+for col in ["Sex", "Rural_urban", "Tobacco_smoking", "Alcohol"]:
+    df[col] = LabelEncoder().fit_transform(df[col].astype(str))
+
+# ── Task 1: Multiclass (3-class) ──────────────────────────────
+le_mc = LabelEncoder()
+df["y_task1"] = le_mc.fit_transform(df["Target_MC"])
+CLASSES_T1 = list(le_mc.classes_)   # ['Early CKD', 'Late CKD', 'Not-CKD']
+
+# ── Task 2: CKD vs Not-CKD (binary, full 325 rows) ───────────
+#    CKD=1, Not-CKD=0
+le_t2 = LabelEncoder()
+df["y_task2"] = le_t2.fit_transform(df["Target_Binary"])
+CLASSES_T2 = list(le_t2.classes_)   # ['CKD', 'Not CKD'] or similar
+
+# ── Task 3: Not-CKD vs Early CKD (subset, exclude Late CKD) ──
+mask_t3 = df["Target_MC"].isin(["Not-CKD", "Early CKD"])
+df_t3   = df[mask_t3].copy().reset_index(drop=True)
+le_t3   = LabelEncoder()
+df_t3["y_task3"] = le_t3.fit_transform(df_t3["Target_MC"])
+CLASSES_T3 = list(le_t3.classes_)
+
+# ── Task 4: Early CKD vs Late CKD (subset, exclude Not-CKD) ──
+mask_t4 = df["Target_MC"].isin(["Early CKD", "Late CKD"])
+df_t4   = df[mask_t4].copy().reset_index(drop=True)
+le_t4   = LabelEncoder()
+df_t4["y_task4"] = le_t4.fit_transform(df_t4["Target_MC"])
+CLASSES_T4 = list(le_t4.classes_)
+
+print("\nTask 1 (Multiclass):      ", df["Target_MC"].value_counts().to_dict())
+print("Task 2 (CKD vs Not-CKD): ", df["Target_Binary"].value_counts().to_dict())
+print("Task 3 (NoCKD vs Early): ", df_t3["Target_MC"].value_counts().to_dict())
+print("Task 4 (Early vs Late):  ", df_t4["Target_MC"].value_counts().to_dict())
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 4 — FEATURE SETS  A → E
+# ─────────────────────────────────────────────────────────────
+FEAT_A = ["Diabetic_duration", "HTN_Duration", "DBP", "BMI", "SBP",
+          "Age", "Tobacco_smoking", "Rural_urban", "Sex", "Alcohol"]
+FEAT_B = FEAT_A + ["HbA1C", "Creatinine"]
+FEAT_C = FEAT_B + ["U_C_megalin_ngml"]
+FEAT_D = FEAT_B + ["U_adiponectin_mgL"]
+FEAT_E = FEAT_B + ["U_adiponectin_mgL", "U_C_megalin_ngml"]
+
+FEATURE_SETS = {
+    "Model_A": FEAT_A,
+    "Model_B": FEAT_B,
+    "Model_C": FEAT_C,
+    "Model_D": FEAT_D,
+    "Model_E": FEAT_E,
+}
+
+print("\nFeature sets:")
+for k, v in FEATURE_SETS.items():
+    print(f"  {k} ({len(v)} features)")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 5 — ALGORITHMS
+#  NOTE: multi_class param removed in sklearn ≥ 1.5
+#        Use solver='saga' + penalty='l1' for L1 multinomial
+# ─────────────────────────────────────────────────────────────
+SEED = 42
+
+def make_algos(binary=False):
+    """Return algorithm dict; XGB eval_metric differs for binary vs multi."""
+    return {
+        "LR": LogisticRegression(
+            max_iter=3000,
+            random_state=SEED,
+            solver="saga",
+            penalty="l1",
+            C=1.0,
+            class_weight="balanced",
+        ),
+        "RF": RandomForestClassifier(
+            n_estimators=150,
+            random_state=SEED,
+            n_jobs=-1,
+            class_weight="balanced",
+            max_features=4,
+            max_depth=6,
+            min_samples_leaf=5,
+        ),
+        "XGB": XGBClassifier(
+            n_estimators=200,
+            random_state=SEED,
+            learning_rate=0.05,
+            max_depth=3,
+            subsample=0.8,
+            colsample_bytree=0.8,
+            colsample_bylevel=0.8,
+            reg_lambda=1.0,
+            use_label_encoder=False,
+            eval_metric="logloss" if binary else "mlogloss",
+            verbosity=0,
+            n_jobs=-1,
+        ),
+    }
+
+ALGO_LABELS = {
+    "LR":  "Logistic Regression",
+    "RF":  "Random Forest",
+    "XGB": "Gradient Boosting (XGB)",
+}
+
+print(f"\nAlgorithms: {list(ALGO_LABELS.keys())}")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 6 — FEATURE RANKING HELPERS
+# ─────────────────────────────────────────────────────────────
+
+def _entropy(arr):
+    _, c = np.unique(arr, return_counts=True)
+    p = c / c.sum()
+    return -np.sum(p * np.log2(p + 1e-12))
+
+
+def _reliefF(X, y, k=10):
+    n, m    = X.shape
+    scores  = np.zeros(m)
+    classes = np.unique(y)
+    prior   = {c: np.mean(y == c) for c in classes}
+    rng     = X.max(0) - X.min(0) + 1e-12
+    for i in range(n):
+        xi, yi = X[i], y[i]
+        same   = np.where(y == yi)[0]; same = same[same != i]
+        hits   = same[np.argsort(np.sum((X[same]-xi)**2, 1))[:k]]
+        for c in classes:
+            if c == yi: continue
+            diff   = np.where(y == c)[0]
+            misses = diff[np.argsort(np.sum((X[diff]-xi)**2, 1))[:k]]
+            w      = prior[c] / (1 - prior[yi] + 1e-12)
+            scores += (-np.mean(np.abs(X[hits]-xi)/rng, 0)/n
+                       + w*np.mean(np.abs(X[misses]-xi)/rng, 0)/n)
+    return scores
+
+
+def _fcbf(X, y):
+    h_y = _entropy(y)
+    out  = []
+    for i in range(X.shape[1]):
+        mi   = mutual_info_classif(X[:,[i]], y, random_state=SEED)[0]
+        feat = X[:,i]
+        bins = np.unique(np.percentile(feat, np.linspace(0,100,11)))
+        disc = np.digitize(feat, bins[:-1]) if len(bins)>1 else feat.astype(int)
+        out.append(2*mi/(_entropy(disc)+h_y+1e-12))
+    return np.array(out)
+
+
+def compute_ranking(X, y, feature_names):
+    mi      = mutual_info_classif(X, y, random_state=SEED)
+    fv, _   = f_classif(X, y); fv = np.nan_to_num(fv)
+    Xp      = X - X.min(0) + 1e-6
+    chi2v,_ = chi2(Xp, y)
+    rf_imp  = RandomForestClassifier(300, random_state=SEED, n_jobs=-1).fit(X,y).feature_importances_
+    relief  = _reliefF(X, y, k=10)
+    fcbf_s  = _fcbf(X, y)
+    gr = []
+    for i in range(X.shape[1]):
+        feat = X[:,i]
+        bins = np.unique(np.percentile(feat, np.linspace(0,100,11)))
+        disc = np.digitize(feat, bins[:-1]) if len(bins)>1 else feat.astype(int)
+        gr.append(mi[i]/(_entropy(disc)+1e-12))
+    raw = {"Info_Gain": mi, "Gain_Ratio": np.array(gr),
+           "Gini_Decrease": rf_imp, "ANOVA_F": fv,
+           "Chi2": chi2v, "ReliefF": relief, "FCBF": fcbf_s}
+    df_r = pd.DataFrame(raw, index=feature_names)
+    for col in df_r.columns:
+        mn, mx = df_r[col].min(), df_r[col].max()
+        df_r[col] = (df_r[col]-mn)/(mx-mn+1e-12)
+    df_r["Overall"] = df_r.mean(1)
+    df_r = df_r.sort_values("Overall", ascending=False)
+    df_r.insert(0, "Rank", range(1, len(df_r)+1))
+    return df_r
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 7 — GLOBAL FEATURE RANKING  (Task 1, Model E)
+# ─────────────────────────────────────────────────────────────
+print("\n" + "="*60)
+print("GLOBAL FEATURE RANKING — Task 1 (Multiclass), Model E")
+print("="*60)
+rank_df = compute_ranking(
+    df[FEAT_E].values.astype(float), df["y_task1"].values, FEAT_E)
+print(rank_df.to_string())
+rank_df.to_csv("feature_ranking_global.csv")
+print("✅ Saved: feature_ranking_global.csv")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 8 — METRICS HELPERS
+# ─────────────────────────────────────────────────────────────
+
+def specificity_macro(yt, yp, n_cls):
+    specs = []
+    for i in range(n_cls):
+        tn = np.sum((yt!=i)&(yp!=i))
+        fp = np.sum((yt!=i)&(yp==i))
+        specs.append(tn/(tn+fp+1e-12))
+    return float(np.mean(specs))
+
+
+def compute_metrics(y_true, y_pred, y_prob, classes, binary=False):
+    n_cls = len(classes)
+    m = {}
+
+    if binary:
+        # Simple binary AUC from probability of positive class
+        m["AUC_macro"]    = roc_auc_score(y_true, y_prob[:,1])
+        m["AUC_weighted"] = m["AUC_macro"]
+        m["Brier"]        = float(brier_score_loss(y_true, y_prob[:,1]))
+    else:
+        y_bin = label_binarize(y_true, classes=list(range(n_cls)))
+        m["AUC_macro"]    = roc_auc_score(y_bin, y_prob, average="macro",    multi_class="ovr")
+        m["AUC_weighted"] = roc_auc_score(y_bin, y_prob, average="weighted", multi_class="ovr")
+        m["Brier"]        = float(np.mean([
+            brier_score_loss((y_true==c).astype(int), y_prob[:,c])
+            for c in range(n_cls)]))
+
+    m["CA"]          = accuracy_score(y_true, y_pred)
+    m["F1_macro"]    = f1_score(y_true, y_pred, average="macro",    zero_division=0)
+    m["F1_weighted"] = f1_score(y_true, y_pred, average="weighted", zero_division=0)
+    m["Precision"]   = precision_score(y_true, y_pred, average="macro",    zero_division=0)
+    m["Recall"]      = recall_score(y_true, y_pred,    average="macro",    zero_division=0)
+    m["MCC"]         = matthews_corrcoef(y_true, y_pred)
+    m["Kappa"]       = cohen_kappa_score(y_true, y_pred)
+    m["Specificity"] = specificity_macro(y_true, y_pred, n_cls)
+    m["LogLoss"]     = log_loss(y_true, y_prob)
+
+    if binary:
+        m["Per_AUC"] = {classes[1]: m["AUC_macro"]}
+    else:
+        y_bin2 = label_binarize(y_true, classes=list(range(n_cls)))
+        m["Per_AUC"] = {
+            classes[i]: roc_auc_score(y_bin2[:,i], y_prob[:,i])
+            for i in range(n_cls)
+        }
+
+    m["Report"] = classification_report(
+        y_true, y_pred, target_names=classes, zero_division=0)
+    return m
+
+
+def cv_eval(model, X, y, cv, classes, binary):
+    yp_cv = cross_val_predict(model, X, y, cv=cv, method="predict_proba", n_jobs=-1)
+    ypred = yp_cv.argmax(1)
+    m     = compute_metrics(y, ypred, yp_cv, classes, binary)
+
+    # Per-fold AUC std
+    fold_aucs = []
+    if binary:
+        for tr_f, va_f in cv.split(X, y):
+            try: fold_aucs.append(roc_auc_score(y[va_f], yp_cv[va_f,1]))
+            except: pass
+    else:
+        yb = label_binarize(y, classes=list(range(len(classes))))
+        for tr_f, va_f in cv.split(X, y):
+            try: fold_aucs.append(roc_auc_score(yb[va_f], yp_cv[va_f], average="macro", multi_class="ovr"))
+            except: pass
+
+    m["AUC_std"]   = float(np.std(fold_aucs)) if fold_aucs else 0.0
+    m["y_prob_cv"] = yp_cv
+    m["y_pred_cv"] = ypred
+    return m
+
+
+def ho_eval(model, Xtr, Xte, ytr, yte, classes, binary):
+    model.fit(Xtr, ytr)
+    yp  = model.predict(Xte)
+    ypr = model.predict_proba(Xte)
+    m   = compute_metrics(yte, yp, ypr, classes, binary)
+    m.update(y_pred=yp, y_prob=ypr, y_te=yte, model=model)
+    return m
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 9 — DEFINE ALL 4 TASKS
+# ─────────────────────────────────────────────────────────────
+TASKS = {
+    "Task1_Multiclass": {
+        "label":   "Task 1 — Not-CKD vs Early CKD vs Late CKD",
+        "df":      df,
+        "y_col":   "y_task1",
+        "classes": CLASSES_T1,
+        "binary":  False,
+    },
+    "Task2_CKD_vs_NoCKD": {
+        "label":   "Task 2 — CKD vs Not-CKD",
+        "df":      df,
+        "y_col":   "y_task2",
+        "classes": CLASSES_T2,
+        "binary":  True,
+    },
+    "Task3_NoCKD_vs_Early": {
+        "label":   "Task 3 — Not-CKD vs Early CKD",
+        "df":      df_t3,
+        "y_col":   "y_task3",
+        "classes": CLASSES_T3,
+        "binary":  True,
+    },
+    "Task4_Early_vs_Late": {
+        "label":   "Task 4 — Early CKD vs Late CKD",
+        "df":      df_t4,
+        "y_col":   "y_task4",
+        "classes": CLASSES_T4,
+        "binary":  True,
+    },
+}
+
+print("\nTasks defined:")
+for tk, tv in TASKS.items():
+    dft = tv["df"]
+    print(f"  {tv['label']} | n={len(dft)} | classes={tv['classes']}")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 10 — RUN ALL 4 TASKS × 5 MODELS × 3 ALGOS = 60 runs
+# ─────────────────────────────────────────────────────────────
+all_results   = {}   # { task_key: { model_key: {cv:..., ho:...} } }
+all_summaries = {}   # { task_key: cv_df }
+
+for task_key, task in TASKS.items():
+    print(f"\n{'='*70}")
+    print(f"  {task['label']}")
+    print(f"{'='*70}")
+
+    dft     = task["df"]
+    y_col   = task["y_col"]
+    classes = task["classes"]
+    binary  = task["binary"]
+    y_t     = dft[y_col].values
+
+    # Stratified 70/30 split
+    idx = np.arange(len(y_t))
+    tr_idx, te_idx = train_test_split(
+        idx, test_size=0.30, stratify=y_t, random_state=SEED)
+    CV = StratifiedKFold(n_splits=10, shuffle=True, random_state=SEED)
+
+    print(f"  Train: {len(tr_idx)} | Test: {len(te_idx)}")
+
+    algos = make_algos(binary=binary)
+    task_results = {}
+    summary_rows = []
+
+    for mname, feats in FEATURE_SETS.items():
+        # Some features may not be in subset dataframes — all should be present
+        Xf    = dft[feats].values.astype(float)
+        Xtr_r = Xf[tr_idx]; Xte_r = Xf[te_idx]
+        ytr   = y_t[tr_idx]; yte   = y_t[te_idx]
+
+        sc    = StandardScaler()
+        Xtr_s = sc.fit_transform(Xtr_r)
+        Xte_s = sc.transform(Xte_r)
+
+        print(f"\n  ── {mname} ({len(feats)} feats) ──")
+
+        for aname, algo in algos.items():
+            key = f"{mname}_{aname}"
+            print(f"    {aname:<5}", end="", flush=True)
+            t0  = time.time()
+
+            cv_m = cv_eval(copy.deepcopy(algo), Xtr_s, ytr, CV, classes, binary)
+            ho_m = ho_eval(copy.deepcopy(algo), Xtr_s, Xte_s, ytr, yte, classes, binary)
+            ho_m.update(scaler=sc, feats=feats, Xtr=Xtr_s, Xte=Xte_s)
+
+            task_results[key] = {"cv": cv_m, "ho": ho_m}
+
+            print(f"  CV-AUC={cv_m['AUC_macro']:.3f}±{cv_m['AUC_std']:.3f}"
+                  f"  HO-AUC={ho_m['AUC_macro']:.3f}"
+                  f"  CA={cv_m['CA']:.3f}  MCC={cv_m['MCC']:.3f}"
+                  f"  ({time.time()-t0:.1f}s)")
+
+            summary_rows.append({
+                "Task":            task_key,
+                "Model":           mname,
+                "Algorithm":       aname,
+                "Key":             key,
+                "CV_AUC":          round(cv_m["AUC_macro"],    4),
+                "CV_AUC_std":      round(cv_m["AUC_std"],      4),
+                "CV_CA":           round(cv_m["CA"],            4),
+                "CV_F1_macro":     round(cv_m["F1_macro"],      4),
+                "CV_Precision":    round(cv_m["Precision"],     4),
+                "CV_Recall":       round(cv_m["Recall"],        4),
+                "CV_MCC":          round(cv_m["MCC"],           4),
+                "CV_Kappa":        round(cv_m["Kappa"],         4),
+                "CV_Specificity":  round(cv_m["Specificity"],   4),
+                "CV_LogLoss":      round(cv_m["LogLoss"],       4),
+                "CV_Brier":        round(cv_m["Brier"],         4),
+                "HO_AUC":          round(ho_m["AUC_macro"],    4),
+                "HO_CA":           round(ho_m["CA"],            4),
+                "HO_F1_macro":     round(ho_m["F1_macro"],      4),
+                "HO_MCC":          round(ho_m["MCC"],           4),
+                "HO_Specificity":  round(ho_m["Specificity"],   4),
+                "HO_LogLoss":      round(ho_m["LogLoss"],       4),
+                "HO_Brier":        round(ho_m["Brier"],         4),
+            })
+
+    cv_df = pd.DataFrame(summary_rows).sort_values("CV_AUC", ascending=False)
+    all_results[task_key]   = task_results
+    all_summaries[task_key] = cv_df
+
+    # Print Orange-style table for this task
+    print(f"\n  ORANGE-STYLE SUMMARY — {task['label']}")
+    print(f"  {'Model':<10} {'Algorithm':<24} {'AUC':>6} {'CA':>6} {'F1':>6}"
+          f" {'Prec':>6} {'Recall':>6} {'MCC':>6} {'Spec':>6} {'LogLoss':>8}")
+    print("  " + "-"*78)
+    for mname in ["Model_A","Model_B","Model_C","Model_D","Model_E"]:
+        for aname in ["LR","RF","XGB"]:
+            key = f"{mname}_{aname}"
+            r   = cv_df[cv_df.Key==key].iloc[0]
+            print(f"  {mname:<10} {ALGO_LABELS[aname]:<24}"
+                  f" {r.CV_AUC:>6.3f} {r.CV_CA:>6.3f} {r.CV_F1_macro:>6.3f}"
+                  f" {r.CV_Precision:>6.3f} {r.CV_Recall:>6.3f} {r.CV_MCC:>6.3f}"
+                  f" {r.CV_Specificity:>6.3f} {r.CV_LogLoss:>8.3f}")
+
+print("\n✅ All 60 model runs complete.")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 11 — CLASSIFICATION REPORTS (all tasks, hold-out)
+# ─────────────────────────────────────────────────────────────
+print("\n" + "="*65)
+print("CLASSIFICATION REPORTS — all tasks (hold-out test set)")
+print("="*65)
+for task_key, task_results in all_results.items():
+    print(f"\n{'─'*60}")
+    print(f"  {TASKS[task_key]['label']}")
+    print(f"{'─'*60}")
+    for key, res in task_results.items():
+        print(f"\n  ── {key} ──")
+        print(res["ho"]["Report"])
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 12 — PERFORMANCE HEATMAPS  (one per task)
+# ─────────────────────────────────────────────────────────────
+fig, axes = plt.subplots(2, 4, figsize=(24, 10))
+fig.suptitle("10-Fold CV Performance — All 4 Tasks × All Models", fontsize=13, y=1.01)
+
+for t_idx, (task_key, cv_df) in enumerate(all_summaries.items()):
+    for m_idx, (metric, title) in enumerate(
+            [("CV_AUC","AUC macro"), ("CV_MCC","MCC")]):
+        ax = axes[m_idx][t_idx]
+        try:
+            pivot = cv_df.pivot(index="Model", columns="Algorithm", values=metric)
+            col_order = [c for c in ["LR","RF","XGB"] if c in pivot.columns]
+            pivot = pivot[col_order]
+            sns.heatmap(pivot, annot=True, fmt=".3f", cmap="RdYlGn",
+                        linewidths=0.5, ax=ax, vmin=0.5, vmax=1.0,
+                        cbar=False)
+        except Exception as e:
+            ax.text(0.3, 0.5, str(e), transform=ax.transAxes, fontsize=7)
+        short = task_key.replace("Task","T").replace("_"," ")
+        ax.set_title(f"{short}\n{title}", fontsize=8)
+        ax.set_ylabel("")
+
+plt.tight_layout()
+plt.savefig("heatmap_all_tasks.png", dpi=140, bbox_inches="tight")
+plt.close()
+print("\n✅ Saved: heatmap_all_tasks.png")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 13 — AUC PROGRESSION CHARTS  (one per task)
+# ─────────────────────────────────────────────────────────────
+COLORS = {"LR":"#2196F3", "RF":"#4CAF50", "XGB":"#F44336"}
+model_order = ["Model_A","Model_B","Model_C","Model_D","Model_E"]
+x_pos = np.arange(5)
+x_labels = ["A\n(Clinical)","B\n(+Labs)","C\n(+Megalin)","D\n(+Adipo)","E\n(All)"]
+
+fig, axes = plt.subplots(2, 2, figsize=(16, 10))
+fig.suptitle("AUC Progression A→E — All 4 Tasks", fontsize=13)
+ax_flat = axes.flatten()
+
+for t_idx, (task_key, cv_df) in enumerate(all_summaries.items()):
+    ax = ax_flat[t_idx]
+    for aname, color in COLORS.items():
+        aucs = []
+        for mname in model_order:
+            row = cv_df[(cv_df.Model==mname)&(cv_df.Algorithm==aname)]
+            aucs.append(row["CV_AUC"].values[0] if len(row) else 0)
+        ax.plot(x_pos, aucs, "o-", color=color, lw=2, markersize=7,
+                label=ALGO_LABELS[aname])
+        for xi, yi in zip(x_pos, aucs):
+            ax.annotate(f"{yi:.3f}", (xi, yi), textcoords="offset points",
+                        xytext=(0,8), ha="center", fontsize=7, color=color)
+    ax.set_xticks(x_pos)
+    ax.set_xticklabels(x_labels, fontsize=8)
+    ax.set_ylabel("10-Fold CV AUC", fontsize=9)
+    ax.set_title(TASKS[task_key]["label"], fontsize=9)
+    ax.legend(fontsize=7, loc="lower right")
+    ax.set_ylim(0.45, 1.05)
+    ax.grid(axis="y", alpha=0.3)
+
+plt.tight_layout()
+plt.savefig("auc_progression_all_tasks.png", dpi=140, bbox_inches="tight")
+plt.close()
+print("✅ Saved: auc_progression_all_tasks.png")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 14 — CONFUSION MATRICES  (all 4 tasks, hold-out)
+#  5 models × 3 algos per task → 4 separate figure files
+# ─────────────────────────────────────────────────────────────
+for task_key, task_results in all_results.items():
+    classes = TASKS[task_key]["classes"]
+    fig, axes = plt.subplots(5, 3, figsize=(14, 22))
+    fig.suptitle(f"Confusion Matrices — {TASKS[task_key]['label']}",
+                 fontsize=11, y=1.005)
+    for idx, (key, res) in enumerate(task_results.items()):
+        r, c = divmod(idx, 3)
+        ax   = axes[r][c]
+        cm   = confusion_matrix(res["ho"]["y_te"], res["ho"]["y_pred"])
+        ConfusionMatrixDisplay(cm, display_labels=classes).plot(
+            ax=ax, colorbar=False, cmap="Blues")
+        ax.set_title(key.replace("_"," "), fontsize=8)
+        ax.tick_params(labelsize=6)
+        ax.set_xlabel("Predicted", fontsize=6)
+        ax.set_ylabel("True", fontsize=6)
+    plt.tight_layout()
+    fname = f"confusion_{task_key}.png"
+    plt.savefig(fname, dpi=110, bbox_inches="tight")
+    plt.close()
+    print(f"✅ Saved: {fname}")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 15 — ROC CURVES  (all 4 tasks, hold-out)
+# ─────────────────────────────────────────────────────────────
+CLS_COLORS = ["#2196F3","#FF9800","#F44336"]
+
+for task_key, task_results in all_results.items():
+    classes = TASKS[task_key]["classes"]
+    binary  = TASKS[task_key]["binary"]
+    N       = len(classes)
+
+    fig, axes = plt.subplots(5, 3, figsize=(14, 22))
+    fig.suptitle(f"ROC Curves — {TASKS[task_key]['label']}",
+                 fontsize=11, y=1.005)
+
+    for idx, (key, res) in enumerate(task_results.items()):
+        r, c  = divmod(idx, 3)
+        ax    = axes[r][c]
+        y_te  = res["ho"]["y_te"]
+        y_prob= res["ho"]["y_prob"]
+
+        if binary:
+            fpr, tpr, _ = roc_curve(y_te, y_prob[:,1])
+            ax.plot(fpr, tpr, color=CLS_COLORS[0], lw=1.5,
+                    label=f"AUC={auc(fpr,tpr):.2f}")
+        else:
+            yb = label_binarize(y_te, classes=list(range(N)))
+            for i, (cls, col) in enumerate(zip(classes, CLS_COLORS)):
+                fpr, tpr, _ = roc_curve(yb[:,i], y_prob[:,i])
+                ax.plot(fpr, tpr, color=col, lw=1.5,
+                        label=f"{cls[:5]} ({auc(fpr,tpr):.2f})")
+
+        ax.plot([0,1],[0,1],"k--",lw=0.8)
+        ax.set_title(key.replace("_"," "), fontsize=7)
+        ax.set_xlabel("FPR", fontsize=6); ax.set_ylabel("TPR", fontsize=6)
+        ax.legend(fontsize=5)
+
+    plt.tight_layout()
+    fname = f"roc_{task_key}.png"
+    plt.savefig(fname, dpi=110, bbox_inches="tight")
+    plt.close()
+    print(f"✅ Saved: {fname}")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 16 — CALIBRATION CURVES  (all 4 tasks, hold-out)
+# ─────────────────────────────────────────────────────────────
+for task_key, task_results in all_results.items():
+    classes = TASKS[task_key]["classes"]
+    binary  = TASKS[task_key]["binary"]
+    N       = len(classes)
+
+    fig, axes = plt.subplots(5, 3, figsize=(14, 22))
+    fig.suptitle(f"Calibration Curves — {TASKS[task_key]['label']}",
+                 fontsize=11, y=1.005)
+
+    for idx, (key, res) in enumerate(task_results.items()):
+        r, c  = divmod(idx, 3)
+        ax    = axes[r][c]
+        y_te  = res["ho"]["y_te"]
+        y_prob= res["ho"]["y_prob"]
+
+        if binary:
+            fp, mp = calibration_curve(y_te, y_prob[:,1], n_bins=8)
+            ax.plot(mp, fp, "o-", color=CLS_COLORS[0], ms=3, lw=1.5,
+                    label=classes[1][:6])
+        else:
+            for i, (cls, col) in enumerate(zip(classes, CLS_COLORS)):
+                yb_i = (y_te==i).astype(int)
+                if yb_i.sum()<5: continue
+                fp, mp = calibration_curve(yb_i, y_prob[:,i], n_bins=7)
+                ax.plot(mp, fp, "o-", color=col, ms=3, lw=1.5, label=cls[:5])
+
+        ax.plot([0,1],[0,1],"k--",lw=0.8)
+        br = res["ho"]["Brier"]
+        ax.set_title(f"{key.replace('_',' ')}\nBrier={br:.3f}", fontsize=7)
+        ax.set_xlabel("Mean predicted", fontsize=6)
+        ax.set_ylabel("Fraction +", fontsize=6)
+        ax.legend(fontsize=5)
+
+    plt.tight_layout()
+    fname = f"calibration_{task_key}.png"
+    plt.savefig(fname, dpi=110, bbox_inches="tight")
+    plt.close()
+    print(f"✅ Saved: {fname}")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 17 — FEATURE IMPORTANCES  (RF & XGB, Task 1 only)
+# ─────────────────────────────────────────────────────────────
+task_results_t1 = all_results["Task1_Multiclass"]
+fig, axes = plt.subplots(5, 2, figsize=(14, 26))
+fig.suptitle("Feature Importances — RF & XGB (Task 1 Multiclass)",
+             fontsize=11, y=1.005)
+for row, (mname, feats) in enumerate(FEATURE_SETS.items()):
+    for col, aname in enumerate(["RF","XGB"]):
+        key = f"{mname}_{aname}"
+        ax  = axes[row][col]
+        try:
+            imp = task_results_t1[key]["ho"]["model"].feature_importances_
+            si  = np.argsort(imp)
+            ax.barh([feats[i] for i in si], imp[si],
+                    color=("#4CAF50" if aname=="RF" else "#F44336"),
+                    edgecolor="white", height=0.65)
+        except Exception:
+            ax.text(0.3, 0.5, "N/A", transform=ax.transAxes)
+        ax.set_title(f"{mname} — {ALGO_LABELS[aname]}", fontsize=8)
+        ax.set_xlabel("Importance", fontsize=7)
+        ax.tick_params(labelsize=7)
+plt.tight_layout()
+plt.savefig("feature_importances_T1.png", dpi=120, bbox_inches="tight")
+plt.close()
+print("✅ Saved: feature_importances_T1.png")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 18 — FEATURE RANKING BAR CHART
+# ─────────────────────────────────────────────────────────────
+fig, ax = plt.subplots(figsize=(14, 7))
+metrics_list = ["Info_Gain","Gain_Ratio","Gini_Decrease","ANOVA_F","Chi2","ReliefF","FCBF"]
+colors_m = ["#2196F3","#4CAF50","#FF9800","#9C27B0","#F44336","#009688","#FF5722"]
+sorted_r = rank_df.sort_values("Overall", ascending=True)
+x, w = np.arange(len(sorted_r)), 0.10
+for i, (met, col) in enumerate(zip(metrics_list, colors_m)):
+    ax.barh(x+i*w, sorted_r[met], w, label=met, color=col, alpha=0.85)
+ax.set_yticks(x+w*3); ax.set_yticklabels(sorted_r.index, fontsize=9)
+ax.set_xlabel("Normalised Score (0–1)", fontsize=10)
+ax.set_title("Global Feature Ranking — 7 Methods (Task 1, Model E)", fontsize=11)
+ax.legend(fontsize=8, loc="lower right")
+plt.tight_layout()
+plt.savefig("feature_ranking_all_methods.png", dpi=150, bbox_inches="tight")
+plt.close()
+print("✅ Saved: feature_ranking_all_methods.png")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 19 — SHAP  (Task 1 only — most clinically important)
+# ─────────────────────────────────────────────────────────────
+print("\n" + "="*60)
+print("SHAP EXPLAINABILITY — Task 1 (Multiclass), all 15 models")
+print("="*60)
+shap.initjs()
+
+def shap_for(key, res, algo_name, classes):
+    model = res["ho"]["model"]
+    Xtr   = res["ho"]["Xtr"]
+    Xte   = res["ho"]["Xte"]
+    feats = res["ho"]["feats"]
+    safe  = f"T1_{key}"
+
+    try:
+        if algo_name in ["RF","XGB"]:
+            ex = shap.TreeExplainer(model)
+            sv = ex.shap_values(Xte)
+            # Both RF and XGB return (N, F, C) ndarray in modern shap
+            if isinstance(sv, np.ndarray) and sv.ndim == 3:
+                sv_list = [sv[:,:,i] for i in range(sv.shape[2])]
+            elif isinstance(sv, list):
+                sv_list = sv
+            else:
+                sv_list = [sv]
+        else:   # LR — LinearExplainer returns (N, F, C) ndarray
+            ex  = shap.LinearExplainer(model, Xtr)
+            sv  = ex.shap_values(Xte)
+            if isinstance(sv, np.ndarray) and sv.ndim == 3:
+                sv_list = [sv[:,:,i] for i in range(sv.shape[2])]
+            elif isinstance(sv, list):
+                sv_list = sv
+            else:
+                sv_list = [sv]
+
+        # Per-class beeswarm
+        for i, cls in enumerate(classes):
+            if i >= len(sv_list): continue
+            sv_cls = sv_list[i]
+            if not (hasattr(sv_cls,"ndim") and sv_cls.ndim==2): continue
+            plt.figure(figsize=(8, 4))
+            shap.summary_plot(sv_cls, Xte, feature_names=feats,
+                              plot_type="dot", show=False, max_display=len(feats))
+            plt.title(f"SHAP — {key} — {cls}", fontsize=9)
+            plt.savefig(f"shap_{safe}_{cls.replace(' ','_')}.png",
+                        dpi=100, bbox_inches="tight")
+            plt.close()
+
+        # Mean |SHAP| bar
+        valid = [s for s in sv_list if hasattr(s,"ndim") and s.ndim==2]
+        if valid:
+            ab = np.mean([np.abs(s) for s in valid], axis=0)
+            plt.figure(figsize=(8, 4))
+            shap.summary_plot(ab, Xte, feature_names=feats,
+                              plot_type="bar", show=False, max_display=len(feats))
+            plt.title(f"SHAP Mean |Value| — {key}", fontsize=9)
+            plt.savefig(f"shap_{safe}_bar.png", dpi=100, bbox_inches="tight")
+            plt.close()
+
+        return "done"
+    except Exception as e:
+        return f"⚠️  {e}"
+
+
+for key, res in all_results["Task1_Multiclass"].items():
+    algo_name = key.split("_")[-1]
+    print(f"  {key:<25}", end="", flush=True)
+    print(shap_for(key, res, algo_name, CLASSES_T1))
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 20 — BEST MODEL PER TASK
+# ─────────────────────────────────────────────────────────────
+print("\n" + "="*65)
+print("🏆  BEST MODEL PER TASK  (by 10-fold CV AUC)")
+print("="*65)
+for task_key, cv_df in all_summaries.items():
+    best = cv_df.iloc[0]
+    cv_m = all_results[task_key][best.Key]["cv"]
+    ho_m = all_results[task_key][best.Key]["ho"]
+    print(f"\n  {TASKS[task_key]['label']}")
+    print(f"  Best: {best.Key}")
+    print(f"  CV  → AUC={cv_m['AUC_macro']:.4f}±{cv_m['AUC_std']:.4f}"
+          f"  CA={cv_m['CA']:.4f}  F1={cv_m['F1_macro']:.4f}"
+          f"  MCC={cv_m['MCC']:.4f}  Spec={cv_m['Specificity']:.4f}"
+          f"  LogLoss={cv_m['LogLoss']:.4f}")
+    print(f"  HO  → AUC={ho_m['AUC_macro']:.4f}"
+          f"  CA={ho_m['CA']:.4f}  F1={ho_m['F1_macro']:.4f}"
+          f"  MCC={ho_m['MCC']:.4f}")
+    print(f"\n  Classification Report (hold-out):\n{ho_m['Report']}")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 21 — ORANGE vs PYTHON (Task 1 only, matching Orange PDF)
+# ─────────────────────────────────────────────────────────────
+orange_cv = {
+    "Model_A": {"LR":0.708,"RF":0.752,"XGB":0.739},
+    "Model_B": {"LR":0.841,"RF":0.856,"XGB":0.868},
+    "Model_C": {"LR":0.837,"RF":0.861,"XGB":0.864},
+    "Model_D": {"LR":0.851,"RF":0.899,"XGB":0.924},
+    "Model_E": {"LR":0.848,"RF":0.910,"XGB":0.937},
+}
+orange_ho = {
+    "Model_A": {"LR":0.697,"RF":0.729,"XGB":0.710},
+    "Model_B": {"LR":0.820,"RF":0.825,"XGB":0.804},
+    "Model_C": {"LR":0.819,"RF":0.829,"XGB":0.813},
+    "Model_D": {"LR":0.821,"RF":0.893,"XGB":0.876},
+    "Model_E": {"LR":0.821,"RF":0.889,"XGB":0.878},
+}
+
+cv_df_t1 = all_summaries["Task1_Multiclass"]
+print("\n" + "="*75)
+print("ORANGE vs PYTHON — Task 1 Multiclass")
+print("="*75)
+print(f"{'Model':<10} {'Algo':<6} {'Or CV':>7} {'Py CV':>7} {'Δ CV':>7}"
+      f" {'Or HO':>7} {'Py HO':>7} {'Δ HO':>7}")
+print("-"*60)
+pw=ow=ti=0
+for mname in ["Model_A","Model_B","Model_C","Model_D","Model_E"]:
+    for aname in ["LR","RF","XGB"]:
+        key   = f"{mname}_{aname}"
+        py_cv = cv_df_t1.loc[cv_df_t1.Key==key,"CV_AUC"].values[0]
+        py_ho = cv_df_t1.loc[cv_df_t1.Key==key,"HO_AUC"].values[0]
+        or_cv = orange_cv[mname][aname]
+        or_ho = orange_ho[mname][aname]
+        d_cv  = py_cv - or_cv; d_ho = py_ho - or_ho
+        if d_cv>0.002: pw+=1
+        elif d_cv<-0.002: ow+=1
+        else: ti+=1
+        print(f"  {mname:<10}{aname:<6}{or_cv:>7.3f}{py_cv:>7.3f}{d_cv:>+7.3f}"
+              f"{or_ho:>7.3f}{py_ho:>7.3f}{d_ho:>+7.3f}")
+
+best_t1 = cv_df_t1.iloc[0]
+print(f"\nResult: Python wins {pw} | Orange wins {ow} | Ties {ti}")
+print(f"Best Python CV-AUC: {best_t1['CV_AUC']:.4f}  ({best_t1['Key']})")
+print(f"Best Orange CV-AUC: 0.937  (Model_E_XGB)")
+if best_t1["CV_AUC"] > 0.937:
+    print("🏆 Python BEATS Orange!")
+else:
+    print(f"  Gap to Orange best: {0.937 - best_t1['CV_AUC']:.4f}")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 22 — EXPORT TO EXCEL
+# ─────────────────────────────────────────────────────────────
+print("\nExporting to Excel …")
+
+with pd.ExcelWriter("CKD_ALL_TASKS_Results.xlsx", engine="openpyxl") as writer:
+
+    # Combined summary — all tasks
+    all_rows = []
+    for task_key, cv_df in all_summaries.items():
+        all_rows.append(cv_df)
+    pd.concat(all_rows, ignore_index=True).to_excel(
+        writer, sheet_name="All_Tasks_Summary", index=False)
+
+    # Per-task sheets
+    for task_key, cv_df in all_summaries.items():
+        short = task_key[:25]
+        cv_df.to_excel(writer, sheet_name=f"CV_{short}", index=False)
+
+    # Global feature ranking
+    rank_df.to_excel(writer, sheet_name="Feature_Ranking_Global")
+
+    # Orange vs Python (Task 1)
+    comp_rows = []
+    for mname in ["Model_A","Model_B","Model_C","Model_D","Model_E"]:
+        for aname in ["LR","RF","XGB"]:
+            key   = f"{mname}_{aname}"
+            py_cv = cv_df_t1.loc[cv_df_t1.Key==key,"CV_AUC"].values[0]
+            py_ho = cv_df_t1.loc[cv_df_t1.Key==key,"HO_AUC"].values[0]
+            comp_rows.append({
+                "Model":mname, "Algorithm":aname,
+                "Orange_CV_AUC": orange_cv[mname][aname],
+                "Python_CV_AUC": round(py_cv,4),
+                "Delta_CV":      round(py_cv-orange_cv[mname][aname],4),
+                "Orange_HO_AUC": orange_ho[mname][aname],
+                "Python_HO_AUC": round(py_ho,4),
+                "Delta_HO":      round(py_ho-orange_ho[mname][aname],4),
+            })
+    pd.DataFrame(comp_rows).to_excel(
+        writer, sheet_name="Orange_vs_Python_T1", index=False)
+
+    # Classification reports (Task 1 hold-out)
+    for key, res in all_results["Task1_Multiclass"].items():
+        cr = pd.DataFrame(
+            classification_report(res["ho"]["y_te"], res["ho"]["y_pred"],
+                target_names=CLASSES_T1, zero_division=0, output_dict=True)).T
+        cr.to_excel(writer, sheet_name=f"T1_{key}"[:31])
+
+print("✅ Saved: CKD_ALL_TASKS_Results.xlsx")
+
+
+# ─────────────────────────────────────────────────────────────
+#  BLOCK 23 — FINAL SUMMARY
+# ─────────────────────────────────────────────────────────────
+print("\n" + "="*65)
+print("PIPELINE COMPLETE — ALL 4 TASKS")
+print("="*65)
+print(f"  Total model runs  : 60  (4 tasks × 5 models × 3 algos)")
+print(f"  Primary eval      : 10-fold stratified CV (training set)")
+print(f"  Secondary eval    : 70/30 hold-out")
+print(f"\n  BEST MODELS PER TASK:")
+for task_key, cv_df in all_summaries.items():
+    best = cv_df.iloc[0]
+    print(f"  {TASKS[task_key]['label'][:45]:<45} → {best.Key:<22} CV-AUC={best.CV_AUC:.4f}")
+print("\n  OUTPUT FILES:")
+outputs = [
+    "CKD_ALL_TASKS_Results.xlsx",
+    "feature_ranking_global.csv",
+    "heatmap_all_tasks.png",
+    "auc_progression_all_tasks.png",
+    "confusion_Task*.png  (×4)",
+    "roc_Task*.png         (×4)",
+    "calibration_Task*.png (×4)",
+    "feature_importances_T1.png",
+    "feature_ranking_all_methods.png",
+    "shap_T1_*.png         (×45)",
+]
+for f in outputs:
+    print(f"    • {f}")
+print("="*65)
